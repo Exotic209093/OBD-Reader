@@ -14,6 +14,7 @@
         <button class="tab" data-view="live">Live</button>
         <button class="tab" data-view="history">History</button>
         <button class="tab" data-view="features">Features</button>
+        <button id="tab-dev" class="tab" data-view="dev" hidden>Dev</button>
       </nav>
       <div class="controls">
         <select id="port" aria-label="Adapter port"></select>
@@ -146,6 +147,88 @@
             <button id="coding-review-btn" class="ghost">Review</button>
             <button id="coding-write" class="write-btn">Write to car…</button>
           </div>
+        </div>
+      </section>
+
+      <!-- DEV (hidden until --dev or Ctrl+Shift+D; every request is a read) -->
+      <section id="view-dev" class="view dev" hidden>
+        <div class="toolbar">
+          <p id="dev-status" class="status">Developer tools. Everything here only reads from the car. Ignition on, engine off.</p>
+          <div class="actions">
+            <button id="dev-cancel" class="ghost" hidden>Cancel</button>
+            <span class="badge dev-badge" title="Hidden developer panel. Ctrl+Shift+D hides it.">DEV</span>
+          </div>
+        </div>
+
+        <div class="panel">
+          <h3>Adapter</h3>
+          <div class="actions"><button id="dev-adapter-btn" class="dev-act">Check adapter</button></div>
+          <div id="dev-adapter-out"></div>
+        </div>
+
+        <div class="panel">
+          <h3>First-car check</h3>
+          <p class="sub">Adapter, battery, VIN, platform, and a read of every module in the platform list and any module found before.</p>
+          <div class="actions"><button id="dev-check-btn" class="dev-act primary">Run check</button></div>
+          <div id="dev-check-out"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Identify modules</h3>
+          <p class="sub">Reads the identification data of the platform modules (after a check) plus the custom addresses below.</p>
+          <div id="dev-custom" class="dev-rows"></div>
+          <div class="actions">
+            <button id="dev-custom-add" class="ghost small">Add address</button>
+            <button id="dev-ident-btn" class="dev-act">Identify</button>
+          </div>
+          <div id="dev-ident-out"></div>
+        </div>
+
+        <div class="panel">
+          <h3>DID explorer</h3>
+          <p class="sub">Asks one module for every data identifier in a range (read-only, 22 xx xx).</p>
+          <div class="dev-form">
+            <label>Module <select id="dev-sweep-mod" class="dev-select"></select></label>
+            <label>tx <input id="dev-sweep-tx" class="mono" size="4" maxlength="3" value="70E" /></label>
+            <label>rx <input id="dev-sweep-rx" class="mono" size="4" maxlength="3" value="778" /></label>
+            <label>from <input id="dev-sweep-from" class="mono" size="5" maxlength="4" value="0000" /></label>
+            <label>to <input id="dev-sweep-to" class="mono" size="5" maxlength="4" value="00FF" /></label>
+            <button id="dev-sweep-btn" class="dev-act">Sweep</button>
+          </div>
+          <div id="dev-sweep-out"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Find a setting</h3>
+          <p class="sub">Snapshot, change one setting in the car's own menu, snapshot again, compare. Snapshots read every platform module's catalogue DIDs (coding 0600 and the features' DIDs) plus the extra DIDs below.</p>
+          <div class="dev-form">
+            <label>Extra DIDs <input id="dev-snap-dids" class="mono" size="34" placeholder="e.g. 0010,0020 (hex, optional)" /></label>
+          </div>
+          <ol class="dev-steps">
+            <li>
+              <div class="dev-form">
+                <label>Name A <input id="dev-snap-a-name" class="mono" size="16" maxlength="40" value="a-before" /></label>
+                <button id="dev-snap-a" class="dev-act">Snapshot A</button>
+                <span id="dev-snap-a-info" class="sub"></span>
+              </div>
+            </li>
+            <li>Change <strong>one</strong> setting in the car's own menu (ignition stays on).</li>
+            <li>
+              <div class="dev-form">
+                <label>Name B <input id="dev-snap-b-name" class="mono" size="16" maxlength="40" value="b-after" /></label>
+                <button id="dev-snap-b" class="dev-act">Snapshot B</button>
+                <span id="dev-snap-b-info" class="sub"></span>
+              </div>
+            </li>
+            <li><button id="dev-compare" class="dev-act primary" disabled>Compare A and B</button></li>
+          </ol>
+          <div id="dev-diff-out"></div>
+        </div>
+
+        <div class="panel">
+          <h3>Saved results</h3>
+          <div class="actions"><button id="dev-saved-refresh" class="ghost small">Refresh</button></div>
+          <div id="dev-saved-out"></div>
         </div>
       </section>
     </main>

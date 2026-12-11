@@ -30,7 +30,8 @@
     "start": "node scripts/launch.js",
     "demo": "node scripts/launch.js --demo",
     "test": "node --test \"test/*.test.js\"",
-    "scan": "node src/cli.js"
+    "scan": "node src/cli.js",
+    "coding": "node src/codingCli.js"
   },
   "dependencies": {
     "serialport": "^13.0.0"

@@ -2,9 +2,13 @@
 
 Electron app (plain HTML/JS, no build step) that does a read-only fault scan,
 opt-in code clearing, opt-in coding (Features tab), live data and scan history over an ELM327/OBDLink cable. Built for a 2016 Audi
-S1 (VAG UDS over 11-bit CAN); adapter is the USB OBDLink on COM7 (FTDI 0403:6015).
+S1 (VAG UDS over 11-bit CAN); adapter is a USB OBDLink EX on COM7 (FTDI 0403:6015; STN2230-family chip,
+so STPX is expected; HS-CAN, K-line, J1850 and Ford 125k MS-CAN on pins 3/11, **no** GM single-wire CAN).
 Also used on a 2013 Vauxhall Zafira B: its engine refuses
 UDS 19 (NRC 11); the GMLAN A9 path in `src/scan.js` is not yet confirmed on the car.
+GM-era Vauxhalls (`W0L`/`W0V` -> `gm` profile, e.g. Corsa E) are not `psa-cmp` and have no coding platform; their
+BCM and cluster are most likely on single-wire CAN (pin 1), which the OBDLink EX can't reach
+(`docs/coding-research.md` section 2b). Corsa coding is shelved; the S1 is the only active coding target.
 
 ## Commands
 
@@ -12,6 +16,9 @@ UDS 19 (NRC 11); the GMLAN A9 path in `src/scan.js` is not yet confirmed on the 
 - `npm test` – node:test suite; S1 fixtures are real replies, GM/Ford/KWP/search/clear ones are synthetic
 - `npm run scan -- COM7 [--json] [--search]` – CLI scan (`--search` = probe every address)
 - `electron scripts/snapshot.js <dir>` – demo screenshots + PDF for visual checks
+- `npm run coding -- <COM7|DEMO> <cmd>` – read-only coding dev CLI: `adapter`, `check` (run this first on a
+  new car/cable), `ident`, `dids <tx> <rx> <from>-<to>`, `read <tx> <rx> <did>`, `snap <name>`, `diff <a> <b>`, `list`
+- `npm start -- --dev` – shows the hidden Dev tab (also Ctrl+Shift+D): same read-only tools in the app
 
 T3 Code sets `ELECTRON_RUN_AS_NODE=1`; `npm start`/`npm run demo` go through
 `scripts/launch.js`, which clears it. Unset it yourself when calling `electron` directly.
@@ -41,6 +48,10 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   `src/codingFeatures.js` feature data (byte/mask/options, `verified`); `src/codingStore.js`
   backups (`<userData>/coding/<VIN>/`, originals never overwritten); `src/isotp.js` multi-frame
   transmit (`recorder().sendPayload`: STPX on STN, manual frames otherwise; neither tried on hardware yet)
+- Coding dev tools (read-only, `READ_SIDS` only): `src/explore.js` (adapterInfo, identify, sweepDids, snapshot,
+  diffSnapshots -> featureTemplate/featureJs for new catalogue entries, firstCarCheck); `src/exploreStore.js`
+  saved results with transcripts (`<userData>/coding/dev/`; replay with `ReplayElm.fromTranscript`);
+  `src/codingCli.js` the CLI. `src/seedkey.js` PSA seed/key (port of ludwig-v/psa-seedkey-algorithm, GPL-3.0)
 
 ## Rules
 
@@ -52,5 +63,8 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   only `10 01`/`10 03`, `3E 00` and `2E` on catalogue DIDs of codeable modules; backup saved first,
   battery >= 12.4 V, read back after. Never 11, 28, 31, 34-37 or 85 (no flashing, ever). Engine,
   gearbox, ABS, airbags and power steering are never codeable (enforced in `codingCatalog.js`).
+  PSA only: `27 03`/`27 04` (never `27 01`/`27 02`, the download level) and the `2E 2901` trailer, for
+  modules with a `securityKey`; one key attempt, no retries. `psa-cmp` stays `writable: false` until
+  the car has been probed read-only (reach over pins 6/14, gateway, BSI variant and key).
   New features stay `verified: false` until written and read back on a real car.
 - VAG timestamp in 19 06 extended data is bit-packed from byte 9 bit 0 (see `parseVagExtData`).

@@ -24,6 +24,7 @@ const REPLIES = {
   ATZ: 'ELM327 v1.4b',
   // The demo adapter is an OBDLink (STN chip), so demo coding uses STPX.
   STI: 'STN1130 v4.6.4',
+  STDI: 'OBDLink SX r4.2',
   ATRV: '11.7V',
   '7DF:0100': R('SEARCHING...', '7E8 06 41 00 BE 3E A8 13'),
   '7DF:0101': '7E8 06 41 01 00 07 E1 21',
@@ -47,6 +48,9 @@ const REPLIES = {
   '712:19022D': R('77C 10 17 59 02 99 10 A8 00', '77C 21 10 10 B5 00 10 10 9A', '77C 22 00 10 10 9B 00 10 10', '77C 23 6B 00 10 AA AA AA AA'),
   '70A:19022D': R('774 10 0F 59 02 19 C1 01 20', '774 21 10 C4 02 20 10 D0 03', '774 22 10 10 AA AA AA AA AA'),
   '70C:19022D': R('776 10 0B 59 02 19 00 02 04', '776 21 10 01 7C 04 10 AA AA'),
+  // Synthetic, for the developer tools' DID sweep: 09 won't read 00A0
+  // without security access.
+  '70E:2200A0': '778 03 7F 22 33',
 };
 
 // Simulated engine for the live dashboard demo (not recorded data).
@@ -174,19 +178,60 @@ class CodingSim {
 const ascii = (s) => Buffer.from(s, 'latin1').toString('hex').toUpperCase();
 
 // Demo S1 modules 09 / 17 / 46 with made-up but plausible long codings
-// (30 / 18 / 10 bytes) and identification.
+// (30 / 18 / 10 bytes) and identification (the IDENT_DIDS in explore.js;
+// 46 has no F18C serial). 09's coding starts with 08, the A1 8X model code
+// (docs/coding-research.md). 09 also has two made-up adaptation-like DIDs,
+// 00A1 / 00A2, so a developer DID sweep finds something; the real 8X
+// adaptation DIDs are unknown.
 const DEMO_MODULES = {
   '70E': {
     rx: '778',
-    dids: { F187: ascii('8X0907063AH'), F189: ascii('0560'), F197: ascii('BCM PQ25 H+4'), '0600': '0A180A3E0C00A00800040040E80C00102D08003000001400000000000000' },
+    dids: {
+      F187: ascii('8X0907063AH'),
+      F189: ascii('0560'),
+      F191: ascii('8X0907063A'),
+      F1A3: ascii('H07'),
+      F197: ascii('BCM PQ25 H+4'),
+      F19E: ascii('EV_BCMPQ25HELLA'),
+      F1A2: ascii('001017'),
+      F18C: ascii('00000521601734'),
+      F17C: ascii('HLA-HEL11.08.1501234567'),
+      F1AA: ascii('J519  '),
+      '0600': '08180A3E0C00A00800040040E80C00102D08003000001400000000000000',
+      '00A1': '1E',
+      '00A2': '0A',
+    },
   },
   '714': {
     rx: '77E',
-    dids: { F187: ascii('8X0920930H'), F189: ascii('0711'), F197: ascii('KOMBI'), '0600': '090E2100000C000701000000000000000000' },
+    dids: {
+      F187: ascii('8X0920930H'),
+      F189: ascii('0711'),
+      F191: ascii('8X0920930H'),
+      F1A3: ascii('H18'),
+      F197: ascii('KOMBI'),
+      F19E: `${ascii('EV_KombiPQ25VDO')}0000`,
+      F1A2: ascii('002005'),
+      F18C: ascii('VDX12345678901'),
+      F17C: ascii('VDO-BOS14.08.1500987654'),
+      F1AA: ascii('J285'),
+      '0600': '090E2100000C000701000000000000000000',
+    },
   },
   '70A': {
     rx: '774',
-    dids: { F187: ascii('8X0959433AB'), F189: ascii('0104'), F197: ascii('KSG PQ25'), '0600': '018D08000C0000000000' },
+    dids: {
+      F187: ascii('8X0959433AB'),
+      F189: ascii('0104'),
+      F191: ascii('8X0959433A'),
+      F1A3: ascii('H04'),
+      F197: ascii('KSG PQ25'),
+      F19E: ascii('EV_KSGPQ25'),
+      F1A2: ascii('001003'),
+      F17C: ascii('HLA-KSG10.08.1500456789'),
+      F1AA: ascii('J393'),
+      '0600': '018D08000C0000000000',
+    },
   },
 };
 

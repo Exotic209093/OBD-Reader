@@ -13,10 +13,11 @@ const { readCoding, planChanges, planRestore, writeCoding, codingAllowed } = req
 const cat = require('../src/codingCatalog');
 const { CodingStore } = require('../src/codingStore');
 const { ReplayElm, createDemoCoding } = require('../src/replay');
+const { psaKey } = require('../src/seedkey');
 
 const R = (...lines) => lines.join('\r');
 const VIN = 'WAUZZZ8X4GB012345';
-const C09 = '0A180A3E0C00A00800040040E80C00102D08003000001400000000000000';
+const C09 = '08180A3E0C00A00800040040E80C00102D08003000001400000000000000';
 const C46 = '018D08000C0000000000';
 
 // Same car as the demo, on a plain ELM327 (STI -> "?"), so no STPX.
@@ -620,4 +621,329 @@ test('coding store: originals are never overwritten, ids are path-safe', () => {
   const files = fs.readdirSync(dir, { recursive: true }).map(String).sort();
   assert.deepStrictEqual(files, [VIN, ...[`${VIN}/changes.jsonl`, ...store.list(VIN).map((r) => `${VIN}/${r.id.slice(18)}.json`)].map((f) => path.normalize(f))].sort());
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// ---------------------------------------------------------------------------
+// PSA security access (groundwork). The real psa-cmp platform is read-only, so
+// these tests switch writes on in a copy of it with a test key. Replies come
+// from a small fake adapter standing in for the BSI at 752/652.
+// ---------------------------------------------------------------------------
+
+const PSA_VIN = 'VXKUPHNK6L4123456';
+const BSI_CODING = 'AABBCCDD';
+const PSA_KEY = 'D91C'; // test key only (it's the NAC key in ECU_KEYS.md, not the BSI's)
+const SEED = '11111111';
+const KEY_FOR_SEED = '55E33B97'; // psaKey('11111111', 'D91C'), from the reference code
+const TRACE = '2E2901FD000000010101';
+const withBsi = (over) => PSA.modules.map((m) => (m.key === 'BSI' ? { ...m, dids: [0x0100], ...over } : m));
+const TEST_PSA = { ...PSA, writable: true, modules: withBsi({ securityKey: PSA_KEY }) };
+const TEST_PSA_NOKEY = { ...PSA, writable: true, modules: withBsi({ securityKey: null }) };
+const PSA_OPTS = { platforms: [TEST_PSA], features: [] };
+
+const frameLines = (id, bytes) => isotp.segment(bytes).map((f) => `${id} ${f.map((b) => b.toString(16).toUpperCase().padStart(2, '0')).join(' ')}`).join('\r');
+const asciiBytes = (s) => [...s].map((c) => c.charCodeAt(0));
+
+// A BSI on 752/652 behind an STN adapter. Behaviour switches in `opts`:
+//   seed, nrc: { '2703' | '2704' | '2E01' | '2E29': nrc }, noAnswer: [prefix...]
+class FakePsaCar {
+  constructor(opts = {}) {
+    this.opts = { seed: SEED, nrc: {}, noAnswer: [], ...opts };
+    this.header = '7DF';
+    this.sent = []; // car-bound requests as `header:payloadHex`
+    this.cmds = []; // every command the adapter got
+    this.session = 1;
+    this.unlocked = false;
+    this.coding = BSI_CODING;
+    this.writes = [];
+    this.traces = [];
+    this.seedCount = 0;
+  }
+
+  async send(cmd) {
+    this.cmds.push(cmd);
+    if (cmd === 'ATZ') this.header = '7DF';
+    if (cmd === 'ATZ' || cmd === 'ATI') return 'ELM327 v1.4b';
+    if (cmd === 'STI') return 'STN2230 v5.0.0';
+    if (cmd === 'ATRV') return '12.7V';
+    if (cmd.startsWith('ATSH')) this.header = cmd.slice(4);
+    if (cmd.startsWith('AT')) return 'OK';
+    const px = cmd.match(/^STPX H:([0-9A-F]{3}), D:((?:[0-9A-F]{2})+), R:1$/i);
+    let payload;
+    if (px) payload = px[2].toUpperCase();
+    else {
+      if (!isotp.fromHex(cmd)) return '?';
+      payload = cmd.toUpperCase(); // ATCAF1: the adapter adds the ISO-TP length
+    }
+    this.sent.push(`${this.header}:${payload}`);
+    return this.reply(payload);
+  }
+
+  reply(payload) {
+    if (this.header === '7DF') {
+      if (payload === '0100') return '7E8 06 41 00 BE 3E A8 13';
+      if (payload === '0902') return frameLines('7E8', [0x49, 0x02, 0x01, ...asciiBytes(PSA_VIN)]);
+      return 'NO DATA';
+    }
+    if (this.header !== '752') return 'NO DATA';
+    if (this.opts.noAnswer.some((p) => payload.startsWith(p))) return 'NO DATA';
+    const b = isotp.fromHex(payload);
+    const nrc = this.opts.nrc[payload.slice(0, 4)];
+    const neg = (n) => frameLines('652', [0x7f, b[0], n]);
+    const pos = (...bytes) => frameLines('652', bytes);
+    if (nrc) return neg(nrc);
+    switch (b[0]) {
+      case 0x10:
+        this.session = b[1];
+        this.unlocked = false;
+        return pos(0x50, b[1], 0x00, 0x32, 0x01, 0xf4);
+      case 0x27: {
+        if (this.session !== 3) return neg(0x7f);
+        if (b[1] === 0x03) {
+          this.seedCount++;
+          return pos(0x67, 0x03, ...isotp.fromHex(this.opts.seed));
+        }
+        if (b[1] === 0x04 && payload.slice(4) === psaKey(this.opts.seed, PSA_KEY)) {
+          this.unlocked = true;
+          return pos(0x67, 0x04);
+        }
+        return neg(0x35);
+      }
+      case 0x2e: {
+        const did = payload.slice(2, 6);
+        if (!this.unlocked) return neg(0x33);
+        if (did === '2901') {
+          this.traces.push(payload);
+          return pos(0x6e, 0x29, 0x01);
+        }
+        if (did === '0100') {
+          this.coding = payload.slice(6);
+          this.writes.push(payload);
+          return pos(0x6e, 0x01, 0x00);
+        }
+        return neg(0x31);
+      }
+      case 0x22: {
+        const did = payload.slice(2, 6);
+        if (did === 'F187') return frameLines('652', [0x62, 0xf1, 0x87, ...asciiBytes('9835123480')]);
+        if (did === '0100') return frameLines('652', [0x62, 0x01, 0x00, ...isotp.fromHex(this.coding)]);
+        return neg(0x31);
+      }
+      default:
+        return neg(0x11);
+    }
+  }
+}
+
+async function psaPlan(car = new FakePsaCar(), after = 'AABBCC00') {
+  const reading = await readCoding(car, () => {}, PSA_OPTS);
+  assert.strictEqual(reading.platform.id, 'psa-cmp');
+  assert.strictEqual(reading.modules.find((m) => m.key === 'BSI').data['0100'], BSI_CODING);
+  const plan = planChanges(reading, [{ module: 'BSI', did: 0x0100, hex: after }], PSA_OPTS);
+  car.sent.length = 0;
+  car.cmds.length = 0;
+  return { car, reading, plan, after };
+}
+
+const bsi = (car) => car.sent.filter((c) => c.startsWith('752:'));
+const psaWrite = (car, reading, plan, options = {}) => writeCoding(car, reading, plan, { ...PSA_OPTS, backup: () => {}, ...options });
+
+test('PSA catalogue: security implemented, but psa-cmp itself still can not be written', () => {
+  assert.strictEqual(PSA.security, 'psa');
+  assert.strictEqual(PSA.writable, false);
+  assert.strictEqual(cat.canWrite(PSA), false);
+  assert.strictEqual(cat.canWrite(TEST_PSA), true, 'security is implemented, so only the writable flag gates it');
+  assert.strictEqual(cat.canWrite({ ...TEST_PSA, security: 'other' }), false, 'an unknown scheme is never writable');
+  assert.strictEqual(PSA.modules.find((m) => m.key === 'BSI').securityKey, null);
+  assert.strictEqual(cat.securityKeyOf(PSA.modules[0]), null);
+});
+
+test('PSA catalogue: securityKey is validated', () => {
+  const m = (securityKey) => ({ key: 'BSI', name: 'BSI', tx: '752', rx: '652', codeable: true, dids: [], securityKey });
+  for (const ok of [null, undefined, 'D91C', 'd91c']) assert.deepStrictEqual(cat.moduleProblems(m(ok)), [], String(ok));
+  for (const bad of ['D91', 'D91C0', 'ZZZZ', '', 0xd91c, ['D91C']]) assert.match(cat.moduleProblems(m(bad))[0], /securityKey must be 4 hex/, String(bad));
+  assert.strictEqual(cat.securityKeyOf(m('d91c')), 'D91C');
+  assert.strictEqual(cat.securityKeyOf(m('D91')), null, 'a malformed key counts as no key');
+  assert.strictEqual(cat.securityKeyOf(m(null)), null);
+});
+
+test('PSA allowlist: only 27 03 and 27 04 <key>, only with a key, only to codeable PSA modules', () => {
+  const allowed = codingAllowed(TEST_PSA, []);
+  const ok = (hex, header = '752') => allowed(isotp.fromHex(hex), header);
+  assert.strictEqual(ok('2703'), true);
+  assert.strictEqual(ok(`2704${KEY_FOR_SEED}`), true);
+  assert.strictEqual(ok(TRACE), true);
+  assert.strictEqual(ok('2E0100AABBCCDD'), true, 'the catalogue DID still works');
+  assert.strictEqual(ok('22F187'), true);
+
+  // 27 01 / 27 02 (download level) and every other sub-function or length.
+  for (const bad of ['2701', '2702', '2701AABBCCDD', '2702AABBCCDD', '2705', '2706', '2711', '2741', '27', '270300', '2703AABBCCDD', '2704', '270455E33B', '270455E33B97AA', `2704${KEY_FOR_SEED}00`, '2783', '27FF']) {
+    assert.strictEqual(ok(bad), false, bad);
+  }
+  // 2E 2901 only; other zones stay refused unless they're catalogue DIDs; no empty data.
+  for (const bad of ['2E2902FD000000010101', '2E2900FD', '2E2901', '2E230400', '2E2127AABB']) assert.strictEqual(ok(bad), false, bad);
+  // Not to modules that aren't codeable, nor to the OBD or unknown addresses.
+  for (const h of ['75F', '764', '7E0', '7DF', '123']) {
+    for (const bad of ['2703', `2704${KEY_FOR_SEED}`, TRACE, '1003']) assert.strictEqual(ok(bad, h), false, `${h} ${bad}`);
+  }
+  // The real platform is read-only, so none of it is allowed there.
+  const real = codingAllowed(PSA, []);
+  for (const bad of ['2703', `2704${KEY_FOR_SEED}`, TRACE, '1003', '2E0100AABBCCDD']) assert.strictEqual(real(isotp.fromHex(bad), '752'), false, `real ${bad}`);
+  // A module with no key (or a malformed one) gets no 27 and no 2901 session at all.
+  for (const securityKey of [null, undefined, 'D91', 'XXXX']) {
+    const nokey = codingAllowed({ ...TEST_PSA, modules: withBsi({ securityKey }) }, []);
+    for (const bad of ['2703', `2704${KEY_FOR_SEED}`]) assert.strictEqual(nokey(isotp.fromHex(bad), '752'), false, `${securityKey} ${bad}`);
+  }
+  // VAG keeps refusing all of 27 and the PSA traceability write.
+  const vag = codingAllowed(TEST_AUDI, FEATS);
+  for (const bad of ['2701', '2702', '2703', `2704${KEY_FOR_SEED}`, TRACE]) assert.strictEqual(vag(isotp.fromHex(bad), '70E'), false, `vag ${bad}`);
+});
+
+test('PSA allowlist: refusals stop at the recorder, nothing reaches the adapter', async () => {
+  const car = new FakePsaCar();
+  const rec = recorder(car, [], codingAllowed(TEST_PSA, []));
+  await rec.send('ATSH752');
+  for (const bad of ['2701', '2702', '2705', '2704', '270455E33B']) {
+    await assert.rejects(rec.send(bad), /Refusing/, bad);
+    await assert.rejects(rec.sendPayload(bad), /Refusing/, bad);
+  }
+  await assert.rejects(rec.sendPayload('2E2902FD000000010101'), /Refusing/);
+  assert.deepStrictEqual(car.sent, []);
+});
+
+test('PSA write: exact sequence 10 03, 27 03, 27 04 <key>, 2E, 2E 2901, 10 01, read back', async () => {
+  const { car, reading, plan, after } = await psaPlan();
+  const backups = [];
+  const res = await psaWrite(car, reading, plan, { backup: (r) => backups.push(r) });
+
+  assert.deepStrictEqual(car.sent.filter((c) => c !== '7DF:0100' && c !== '7DF:0902'), [
+    '752:220100',
+    '752:1003',
+    '752:2703',
+    `752:2704${KEY_FOR_SEED}`,
+    `752:2E0100${after}`,
+    TRACE.replace(/^/, '752:'),
+    '752:1001',
+    '752:220100',
+  ]);
+  assert.deepStrictEqual(res.results, [{ module: 'BSI', name: 'BSI (body computer)', did: '0100', before: BSI_CODING, after, ok: true, readback: after }]);
+  assert.strictEqual(res.platform, 'psa-cmp');
+  assert.deepStrictEqual(car.writes, [`2E0100${after}`]);
+  assert.deepStrictEqual(car.traces, [TRACE]);
+  assert.strictEqual(car.session, 1, 'back in the default session');
+  assert.strictEqual(car.coding, after);
+  assert.strictEqual(backups.length, 1);
+  assert.deepStrictEqual(res.transcript.map(([h, c]) => `${h}:${c}`).filter((c) => c.startsWith('752:')).map((c) => c.replace(/STPX H:752, D:(\w+), R:1/, '$1')).slice(1, 6), [
+    '752:1003', '752:2703', `752:2704${KEY_FOR_SEED}`, `752:2E0100${after}`, `752:${TRACE}`,
+  ]);
+});
+
+test('PSA write: an all-zero seed means already unlocked, so no key is sent', async () => {
+  const { car, reading, plan, after } = await psaPlan(new FakePsaCar({ seed: '00000000' }));
+  // The fake only accepts writes once unlocked; emulate a module that is.
+  const reply = car.reply.bind(car);
+  car.reply = (p) => (p === '1003' ? ((car.session = 3), (car.unlocked = true), frameLines('652', [0x50, 0x03])) : reply(p));
+  const res = await psaWrite(car, reading, plan);
+  assert.deepStrictEqual(bsi(car), ['752:220100', '752:1003', '752:2703', `752:2E0100${after}`, `752:${TRACE}`, '752:1001', '752:220100']);
+  assert.strictEqual(res.results[0].ok, true);
+});
+
+test('PSA write: no securityKey means nothing is sent, not even to read', async () => {
+  const { car, reading, plan } = await psaPlan();
+  const refused = { platforms: [TEST_PSA_NOKEY], features: [] };
+  await assert.rejects(writeCoding(car, reading, plan, { ...refused, backup: () => {} }), /security key isn't known/);
+  assert.deepStrictEqual(car.cmds, [], 'the adapter was not even reset');
+  // Planning refuses too.
+  assert.throws(() => planChanges(reading, [{ module: 'BSI', did: 0x0100, hex: 'AABBCC00' }], refused), /security key isn't known/);
+  // A key of the wrong length is the same as no key.
+  const short = { platforms: [{ ...TEST_PSA, modules: withBsi({ securityKey: 'D91' }) }], features: [] };
+  await assert.rejects(writeCoding(car, reading, plan, { ...short, backup: () => {} }), /security key isn't known/);
+  assert.deepStrictEqual(car.cmds, []);
+});
+
+test('PSA write: the real psa-cmp platform still refuses to write', async () => {
+  const car = new FakePsaCar();
+  const reading = await readCoding(car, () => {}, { platforms: [{ ...PSA, modules: withBsi({ securityKey: PSA_KEY }) }], features: [] });
+  assert.strictEqual(reading.platform.writable, false);
+  assert.strictEqual(reading.platform.security, 'psa');
+  const real = { platforms: [{ ...PSA, modules: withBsi({ securityKey: PSA_KEY }) }], features: [] };
+  assert.throws(() => planChanges(reading, [{ module: 'BSI', did: 0x0100, hex: 'AABBCC00' }], real), /read-only/);
+  const plan = planChanges(reading, [{ module: 'BSI', did: 0x0100, hex: 'AABBCC00' }], PSA_OPTS);
+  car.cmds.length = 0;
+  await assert.rejects(writeCoding(car, reading, plan, { ...real, backup: () => {} }), /read-only/);
+  assert.deepStrictEqual(car.cmds, []);
+  // And with the catalogue's own default (no override at all).
+  await assert.rejects(writeCoding(car, reading, plan, { backup: () => {} }), /read-only|no coding list/);
+  assert.deepStrictEqual(car.cmds, []);
+});
+
+test('PSA write: an invalid key (NRC 35) stops at once, is never retried, and nothing is written', async () => {
+  const car = new FakePsaCar();
+  const { reading, plan } = await psaPlan(car);
+  const wrongKey = psaKey(SEED, 'D91D');
+  const wrong = { platforms: [{ ...TEST_PSA, modules: withBsi({ securityKey: 'D91D' }) }], features: [] };
+  const res = await psaWrite(car, reading, plan, wrong);
+  assert.deepStrictEqual(bsi(car), ['752:220100', '752:1003', '752:2703', `752:2704${wrongKey}`, '752:1001'], 'one key attempt, then straight back to the default session');
+  assert.strictEqual(car.sent.filter((c) => c.includes(':2704')).length, 1);
+  assert.strictEqual(car.seedCount, 1);
+  assert.deepStrictEqual(car.writes, []);
+  assert.deepStrictEqual(car.traces, []);
+  assert.strictEqual(res.results[0].ok, false);
+  assert.match(res.results[0].error, /invalid key/);
+  assert.match(res.results[0].error, /at least 10 minutes/);
+  assert.match(res.results[0].error, /nothing was written/);
+});
+
+test('PSA write: exceeded attempts (NRC 36) and time delay (NRC 37) stop at once with a wait message', async () => {
+  for (const [at, nrc, re] of [['2704', 0x36, /locked security access.*too many/], ['2704', 0x37, /lockout timer.*10 minutes/], ['2703', 0x37, /lockout timer.*10 minutes/], ['2703', 0x36, /too many/]]) {
+    const car = new FakePsaCar({ nrc: { [at]: nrc } });
+    const { reading, plan } = await psaPlan(car);
+    const res = await psaWrite(car, reading, plan);
+    const tail = at === '2703' ? ['752:2703'] : ['752:2703', `752:2704${KEY_FOR_SEED}`];
+    assert.deepStrictEqual(bsi(car), ['752:220100', '752:1003', ...tail, '752:1001'], `${at} ${nrc}`);
+    assert.deepStrictEqual([car.writes, car.traces], [[], []]);
+    assert.strictEqual(res.results[0].ok, false);
+    assert.match(res.results[0].error, re, `${at} ${nrc}`);
+    assert.match(res.results[0].error, /10 minutes/);
+  }
+});
+
+test('PSA write: no answer to the key is not retried either', async () => {
+  const car = new FakePsaCar({ noAnswer: ['2704'] });
+  const { reading, plan } = await psaPlan(car);
+  const res = await psaWrite(car, reading, plan);
+  assert.strictEqual(car.sent.filter((c) => c.includes(':2704')).length, 1);
+  assert.deepStrictEqual(car.writes, []);
+  assert.match(res.results[0].error, /no answer to the key.*do not retry/);
+});
+
+test('PSA write: a stop in one module does not leave the car in the extended session', async () => {
+  const car = new FakePsaCar({ nrc: { 2704: 0x36 } });
+  const { reading, plan } = await psaPlan(car);
+  await psaWrite(car, reading, plan);
+  assert.strictEqual(car.session, 1);
+});
+
+test('PSA write: a refused write sends no traceability write; a failed one is reported', async () => {
+  let car = new FakePsaCar({ nrc: { '2E01': 0x31 } });
+  let p = await psaPlan(car);
+  let res = await psaWrite(car, p.reading, p.plan);
+  assert.deepStrictEqual(bsi(car), ['752:220100', '752:1003', '752:2703', `752:2704${KEY_FOR_SEED}`, `752:2E0100${p.after}`, '752:1001', '752:220100']);
+  assert.strictEqual(res.results[0].ok, false);
+  assert.match(res.results[0].error, /out of range.*nothing was changed/);
+
+  car = new FakePsaCar({ nrc: { '2E29': 0x22 } });
+  p = await psaPlan(car);
+  res = await psaWrite(car, p.reading, p.plan);
+  assert.deepStrictEqual(bsi(car).slice(-4), [`752:2E0100${p.after}`, `752:${TRACE}`, '752:1001', '752:220100']);
+  assert.strictEqual(res.results[0].ok, false);
+  assert.strictEqual(res.results[0].readback, p.after);
+  assert.match(res.results[0].error, /traceability write \(2E 2901\) failed.*B1003/);
+});
+
+test('PSA write: VAG writes are unchanged (no 27, no 2901)', async () => {
+  const { elm, reading } = await read();
+  const plan = planChanges(reading, [{ featureId: 't.fog', value: 0x80 }], OPTS);
+  const sent = recording(elm);
+  await writeCoding(elm, reading, plan, { ...OPTS, backup: () => {} });
+  assert.ok(!carBound(sent).some((c) => /:(27|2E2901)/.test(c)), 'no security access on VAG');
 });

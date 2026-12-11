@@ -12,16 +12,21 @@ const { reportText } = require('./reportText');
 const { readCoding, planChanges, writeCoding, planRestore } = require('./coding');
 const { CodingStore } = require('./codingStore');
 const { PLATFORMS, canWrite } = require('./codingCatalog');
+const explore = require('./explore');
+const { ExploreStore } = require('./exploreStore');
 
 // --demo replays a recorded scan instead of using a real cable.
 const DEMO = process.argv.includes('--demo');
+// --dev shows the Developer tab straight away (Ctrl+Shift+D toggles it either way).
+const DEV = process.argv.includes('--dev');
 const DEMO_PORT = { path: 'DEMO', label: 'Demo (recorded Audi S1 scan)', likelyAdapter: true };
 
 let win;
-let busy = null; // 'scan' | 'live' | 'clear' | 'coding'
+let busy = null; // 'scan' | 'live' | 'clear' | 'coding' | 'dev'
 let live = null;
 let history;
 let codingStore;
+let exploreStore;
 let lastReading = null; // coding plans are always built from this, never from renderer data
 
 function createWindow() {
@@ -53,7 +58,13 @@ function adapterFor(portPath, log, delayMs = 0) {
 function claim(kind) {
   if (busy) {
     throw new Error(
-      busy === 'live' ? 'Stop the live dashboard first.' : busy === 'coding' ? 'Car coding is already in progress. Wait for it to finish.' : 'A scan is already running.',
+      busy === 'live'
+        ? 'Stop the live dashboard first.'
+        : busy === 'coding'
+          ? 'Car coding is already in progress. Wait for it to finish.'
+          : busy === 'dev'
+            ? 'A developer read is already running. Cancel it or wait for it to finish.'
+            : 'A scan is already running.',
     );
   }
   busy = kind;
@@ -282,6 +293,167 @@ ipcMain.handle('coding:restore', async (_e, portPath, backupId) => {
   }
 });
 
+// ---------- developer tools (hidden panel; everything here is read-only) ----------
+// These only call src/explore.js, which sends READ_SIDS requests through recorder().
+// Nothing in this section writes to the car.
+
+ipcMain.handle('dev:enabled', () => DEV);
+
+const hex3 = (v, what) => {
+  if (typeof v !== 'string' || !/^[0-9a-fA-F]{3}$/.test(v)) throw new Error(`${what} must be 3 hex digits.`);
+  return v.toUpperCase();
+};
+
+function checkDevName(name) {
+  if (typeof name !== 'string' || !/^[\w-]{1,40}$/.test(name)) throw new Error('Name: 1-40 letters, digits, - or _.');
+  return name;
+}
+
+// Same rule as ExploreStore.file(): a file name, nothing that can climb out of the folder.
+function checkDevId(id) {
+  if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Invalid saved result id.');
+  return id;
+}
+
+function checkDid16(v, what) {
+  if (!Number.isInteger(v) || v < 0 || v > 0xffff) throw new Error(`${what} must be a whole number from 0 to 65535.`);
+  return v;
+}
+
+function checkDevModule(m, withDids) {
+  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('Invalid module.');
+  const name = typeof m.name === 'string' && m.name ? m.name.replace(/[^\w .\-/()]/g, '').slice(0, 60) : null;
+  const mod = { name: name || `Module ${String(m.tx).toUpperCase()}`, tx: hex3(m.tx, 'tx'), rx: hex3(m.rx, 'rx') };
+  if (withDids) {
+    if (!Array.isArray(m.dids) || m.dids.length < 1 || m.dids.length > 512) throw new Error('Invalid DID list (1-512 entries).');
+    mod.dids = m.dids.map((d) => checkDid16(d, 'DID'));
+  }
+  return mod;
+}
+
+function checkDevModules(list, { withDids = false, max = 16 } = {}) {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list) || list.length > max) throw new Error(`At most ${max} modules.`);
+  return list.map((m) => checkDevModule(m, withDids));
+}
+
+let devAbort = null; // AbortController of the running dev job (dev:cancel aborts it)
+
+// Claims the adapter ('dev' shares the busy lock, so it can't overlap a scan, live data or coding).
+async function withDev(portPath, fn) {
+  checkPort(portPath);
+  claim('dev');
+  devAbort = new AbortController();
+  const elm = adapterFor(portPath, (line) => sendToUi('scan:log', line));
+  try {
+    await elm.open(portPath);
+    return await fn(elm, devAbort.signal);
+  } finally {
+    await elm.close();
+    busy = null;
+    devAbort = null;
+  }
+}
+
+// Jobs without an AbortSignal stop by throwing from their progress callback.
+const devProgress = (label) => {
+  if (devAbort && devAbort.signal.aborted) throw new Error('cancelled');
+  sendProgress(label);
+};
+
+// Without the (large) transcripts: the UI never shows them, and the saved file keeps them.
+const slim = (v) => {
+  if (!v || typeof v !== 'object') return v;
+  const { transcript, ...rest } = v;
+  for (const k of ['reading', 'ident']) if (rest[k] && typeof rest[k] === 'object') rest[k] = slim(rest[k]);
+  return rest;
+};
+
+// Saves the full result and returns it slimmed, plus its saved id. Failed jobs ({ error }) aren't saved.
+function saveDev(kind, name, result) {
+  if (result.error) return slim(result);
+  const id = exploreStore.save({ kind, name, at: result.at, data: result });
+  return { ...slim(result), id, kind };
+}
+
+ipcMain.handle('dev:cancel', () => {
+  if (busy === 'dev' && devAbort) devAbort.abort();
+});
+
+ipcMain.handle('dev:adapter', (_e, portPath) => withDev(portPath, (elm) => explore.adapterInfo(elm)));
+
+ipcMain.handle('dev:check', (_e, portPath) =>
+  withDev(portPath, async (elm) => saveDev('check', 'first-car-check', await explore.firstCarCheck(elm, { history, onProgress: devProgress }))),
+);
+
+ipcMain.handle('dev:identify', (_e, portPath, extraModules) => {
+  const extra = checkDevModules(extraModules);
+  // Platform + remembered modules come from main's own catalogue and history; the page only adds custom tx/rx pairs.
+  const modules = (vin) => {
+    const base = explore.identModules(vin, history);
+    return [...base, ...extra.filter((x) => !base.some((m) => m.tx.toUpperCase() === x.tx))];
+  };
+  return withDev(portPath, async (elm) => saveDev('ident', 'identify', await explore.identify(elm, modules, devProgress)));
+});
+
+ipcMain.handle('dev:sweep', (_e, portPath, range) => {
+  if (!range || typeof range !== 'object') throw new Error('Invalid sweep range.');
+  const tx = hex3(range.tx, 'tx');
+  const rx = hex3(range.rx, 'rx');
+  const from = checkDid16(range.from, 'from');
+  const to = checkDid16(range.to, 'to');
+  if (from > to) throw new Error('"from" must not be above "to".');
+  return withDev(portPath, async (elm, signal) => {
+    const result = await explore.sweepDids(elm, { tx, rx }, { from, to, signal, onProgress: sendProgress });
+    return saveDev('sweep', `${tx}-${rx}-${didKey(from)}-${didKey(to)}`, result);
+  });
+});
+
+ipcMain.handle('dev:snapshot', (_e, portPath, opts) => {
+  if (!opts || typeof opts !== 'object') throw new Error('Invalid snapshot options.');
+  const name = checkDevName(opts.name);
+  let modules = null; // null: every platform module's catalogue DIDs
+  if (opts.modules !== undefined && opts.modules !== null) modules = checkDevModules(opts.modules, { withDids: true });
+  else if (opts.extraDids !== undefined) {
+    if (!Array.isArray(opts.extraDids) || opts.extraDids.length > 256) throw new Error('Invalid extra DID list.');
+    const extra = opts.extraDids.map((d) => checkDid16(d, 'DID'));
+    modules = (vin) => explore.snapshotModules(vin).map((m) => ({ ...m, dids: [...new Set([...m.dids, ...extra])] }));
+  }
+  return withDev(portPath, async (elm) => saveDev('snapshot', name, await explore.snapshot(elm, { modules }, devProgress)));
+});
+
+const loadSavedPair = (idA, idB) => {
+  const a = exploreStore.load(checkDevId(idA));
+  const b = exploreStore.load(checkDevId(idB));
+  if (!a.data || !b.data) throw new Error('Pick two saved results to compare.');
+  return [a.data, b.data];
+};
+
+ipcMain.handle('dev:diff', (_e, idA, idB) => explore.diffSnapshots(...loadSavedPair(idA, idB)));
+
+const TEMPLATE_CATEGORIES = ['Lights', 'Locking', 'Instruments', 'Comfort', 'Infotainment'];
+
+ipcMain.handle('dev:template', (_e, idA, idB, index, opts) => {
+  if (!Number.isInteger(index) || index < 0 || index > 100000) throw new Error('Invalid change number.');
+  if (!opts || typeof opts !== 'object') throw new Error('Invalid template options.');
+  if (typeof opts.platform !== 'string' || !/^[\w-]{1,40}$/.test(opts.platform)) throw new Error('Platform id: letters, digits, - or _.');
+  if (typeof opts.moduleKey !== 'string' || !/^\w{1,16}$/.test(opts.moduleKey)) throw new Error('Module key: letters or digits.');
+  if (typeof opts.name !== 'string' || !opts.name.trim() || opts.name.length > 80) throw new Error('Give the setting a name (up to 80 characters).');
+  if (!TEMPLATE_CATEGORIES.includes(opts.category)) throw new Error('Pick a category.');
+  const change = explore.diffSnapshots(...loadSavedPair(idA, idB))[index];
+  if (!change || !Number.isInteger(change.byte)) throw new Error('That change cannot become a setting (it is gone, added, removed or its length changed).');
+  const feature = explore.featureTemplate(change, { platform: opts.platform, moduleKey: opts.moduleKey, name: opts.name.trim(), category: opts.category });
+  return { feature, text: explore.featureJs(feature) };
+});
+
+ipcMain.handle('dev:list', () => exploreStore.list());
+ipcMain.handle('dev:load', (_e, id) => exploreStore.load(checkDevId(id)));
+
+ipcMain.handle('dev:copy', (_e, text) => {
+  if (typeof text !== 'string' || text.length > 20000) throw new Error('Nothing to copy.');
+  clipboard.writeText(text);
+});
+
 ipcMain.handle('live:start', async (_e, portPath) => {
   claim('live');
   const elm = adapterFor(portPath, () => {}, 40);
@@ -370,6 +542,7 @@ process.on('uncaughtException', (err) => {
 app.whenReady().then(() => {
   history = new History(path.join(app.getPath('userData'), DEMO ? 'history-demo' : 'history'));
   codingStore = new CodingStore(path.join(app.getPath('userData'), DEMO ? 'coding-demo' : 'coding'));
+  exploreStore = new ExploreStore(path.join(app.getPath('userData'), DEMO ? 'coding-demo' : 'coding', 'dev'));
   createWindow();
 });
 app.on('window-all-closed', () => {

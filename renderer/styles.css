@@ -237,3 +237,33 @@ button.byte.sel { background: var(--accent); border-color: var(--accent); color:
 .tag, .brand { white-space: nowrap; }
 .bar { gap: 12px; flex-wrap: wrap; }
 @media (max-width: 960px) { select { min-width: 180px; } .bar { padding: 10px 14px; } }
+
+/* ---- developer panel (hidden tab) ---- */
+.badge.dev-badge { background: rgba(79, 140, 255, .2); color: var(--accent); letter-spacing: .08em; align-self: center; }
+.dev .mono, .dev input.mono, .dev .code { font-family: Consolas, monospace; }
+.dev input { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 5px 8px; min-width: 0; }
+.dev input:focus-visible, .dev select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dev .dev-select { min-width: 160px; max-width: 100%; padding: 5px 8px; }
+.dev-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin: 8px 0; }
+.dev-form label, .dev-row label { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.dev-rows { display: grid; gap: 6px; margin-bottom: 6px; }
+.dev-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.dev-cards { margin: 10px 0; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.dev-cards .card .v { font-size: 15px; }
+.dev-cards .mono-v .v { font-family: Consolas, monospace; font-size: 13px; }
+.dev-scroll { overflow-x: auto; margin: 8px 0; }
+.dev-table { font-size: 12px; }
+.dev-table th, .dev-table td { padding: 6px 10px; }
+.dev-table .hexcell { word-break: break-all; max-width: 420px; }
+.dev-table tr.dev-detail td { background: var(--bg); }
+.dev-h { margin: 12px 0 4px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.dev-refused { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 2px 14px; font-size: 12px; }
+.dev-steps { padding-left: 20px; margin: 8px 0; display: grid; gap: 8px; }
+.dev-steps li { line-height: 1.5; }
+.dev-pre { max-height: 360px; margin: 8px 0; white-space: pre-wrap; word-break: break-all; }
+.dev-checks .result .sub { word-break: break-word; }
+.dev-saved { border-bottom: 1px solid var(--line); padding: 6px 0; }
+.dev-saved-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.dev-saved-row .grow { flex: 1; min-width: 200px; word-break: break-all; }
+.dev-saved .chip { margin: 0; }
+@media (max-width: 960px) { .dev-table .hexcell { max-width: 260px; } }

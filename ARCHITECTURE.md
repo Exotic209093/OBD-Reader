@@ -30,7 +30,8 @@ to the main process through a small preload bridge.
 | Decoding | `src/decode.js` | Pure functions, no I/O: ISO-TP reassembly, DTCs (SAE, VAG, GMLAN, KWP), readiness, freeze frame, misfire counters, VAG extended data. |
 | Car knowledge | `src/makes.js`, `src/codes.js` | Per-make profiles picked from the VIN (module addresses, protocols to try, suggested dealer tool) and the fault-code knowledge base. |
 | Sequences | `src/scan.js`, `src/clear.js`, `src/live.js` | What to ask, in what order: full scan, clear all codes, live polling. |
-| Coding | `src/coding.js`, `src/codingCatalog.js`, `src/codingFeatures.js`, `src/codingStore.js`, `src/isotp.js` | Read module settings, plan and write changes (Features tab), backups and restore. |
+| Coding | `src/coding.js`, `src/codingCatalog.js`, `src/codingFeatures.js`, `src/codingStore.js`, `src/isotp.js`, `src/seedkey.js` | Read module settings, plan and write changes (Features tab), backups and restore; PSA security access. |
+| Coding dev tools | `src/explore.js`, `src/exploreStore.js`, `src/codingCli.js` | Read-only: adapter check, first-car check, module identification, DID sweeps, snapshots and diffs that produce new catalogue entries. Hidden Dev tab (`--dev` / Ctrl+Shift+D) and `npm run coding`. |
 | Interpretation | `src/advice.js`, `src/history.js`, `src/reportText.js` | Verdict and advice, scan history and comparison, per-car memory (found modules, repairs), text export. |
 | App shell | `src/main.js`, `src/preload.js`, `renderer/` | Window, IPC handlers, native confirm dialogs, UI. |
 

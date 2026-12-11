@@ -2,6 +2,7 @@
 // docs/coding.md). The features themselves are data in codingFeatures.js.
 // `verified` = a write and restore were done on a real car of this platform.
 const { FEATURES } = require('./codingFeatures');
+const { isAppKey, APP_KEY_HEX_LEN } = require('./seedkey');
 
 const PLATFORMS = [
   {
@@ -28,8 +29,10 @@ const PLATFORMS = [
     // architecture. VR3 + U = Peugeot 208 II (unsourced; see coding-research.md).
     match: (vin) => /^(VXK|VR3)U/.test(vin),
     protocol: 'psa-uds',
-    // Writes need PSA security access (27 03/04), which isn't implemented yet.
-    // A PSA write must also be followed by 2E 2901 (else fault B1003).
+    // Writes need PSA security access (27 03/04, src/seedkey.js, implemented in
+    // coding.js) and must be followed by 2E 2901 (else fault B1003). Stays
+    // read-only until a read-only probe of the car has confirmed reach, the
+    // gateway situation and the BSI key (docs/coding.md).
     security: 'psa',
     writable: false,
     verified: false,
@@ -37,8 +40,15 @@ const PLATFORMS = [
     // 208 II the PSA diagnostic bus may be on OBD pins 3/8 rather than 6/14, so
     // a standard cable might not reach these at all: the first read settles it.
     // No DIDs until a read-only probe of the car shows what's there.
+    // securityKey = the ECU variant's 2-byte application key for the PSA
+    // seed/key algorithm (4 hex chars). Without one, nothing is sent to the module.
     modules: [
-      { key: 'BSI', name: 'BSI (body computer)', tx: '752', rx: '652', codeable: true, dids: [] },
+      // securityKey is null on purpose: the Corsa F BSI variant (Delphi EL3, per
+      // the research) isn't matched to an ECU_KEYS.md entry yet. ECU_KEYS.md
+      // (ludwig-v/psa-seedkey-algorithm) lists no CMP / 2019+ BSI; the only
+      // Delphi row is "BSI_EV (DELPHI) | B201", which is not shown to be this
+      // unit, so it is NOT a candidate. A wrong key burns attempts (NRC 0x36).
+      { key: 'BSI', name: 'BSI (body computer)', tx: '752', rx: '652', codeable: true, dids: [], securityKey: null },
       { key: 'CLUSTER', name: 'Instrument cluster', tx: '75F', rx: '65F', codeable: false, dids: [] },
       { key: 'NAC', name: 'Touchscreen (infotainment)', tx: '764', rx: '664', codeable: false, dids: [] },
     ],
@@ -64,9 +74,22 @@ function isCodeable(platform, mod) {
 }
 
 // Writes are possible only on a writable platform whose security access (if
-// any) is implemented. None is implemented yet.
-const SECURITY_IMPLEMENTED = new Set();
+// any) is implemented. 'psa' (27 03/04 seed/key) is implemented in coding.js,
+// but psa-cmp itself stays writable: false.
+const SECURITY_IMPLEMENTED = new Set(['psa']);
 const canWrite = (platform) => Boolean(platform && platform.writable === true && (!platform.security || SECURITY_IMPLEMENTED.has(platform.security)));
+
+// What's wrong with a module's security key (empty = fine). `securityKey` is
+// optional: null/undefined means "not known", which refuses writes to the
+// module on a platform that needs security access. When set it must be the
+// 2-byte application key as 4 hex characters.
+function moduleProblems(mod) {
+  if (!mod || mod.securityKey === null || mod.securityKey === undefined) return [];
+  return isAppKey(mod.securityKey) ? [] : [`${mod.key}: securityKey must be ${APP_KEY_HEX_LEN} hex characters`];
+}
+
+// The module's usable security key (uppercase hex) or null.
+const securityKeyOf = (mod) => (mod && !moduleProblems(mod).length && mod.securityKey ? String(mod.securityKey).toUpperCase() : null);
 
 function platformForVin(vin, platforms = PLATFORMS) {
   if (typeof vin !== 'string' || !vin) return null;
@@ -121,6 +144,8 @@ module.exports = {
   NEVER_CODEABLE_TX,
   isCodeable,
   canWrite,
+  moduleProblems,
+  securityKeyOf,
   platformForVin,
   platformById,
   featuresFor,

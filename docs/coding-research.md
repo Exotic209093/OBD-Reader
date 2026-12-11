@@ -1,4 +1,7 @@
-# Coding research: Audi S1 (8X) and Vauxhall Corsa F
+# Coding research: Audi S1 (8X), Vauxhall Corsa F and Corsa E
+
+The Corsa we have access to is a 2017, so a **Corsa E** (GM era, section 2b), not a Corsa F.
+Section 2 and the `psa-cmp` platform still apply to 2019+ Corsa F / 208 II cars.
 
 Researched 2026-11-12 from public web sources only. Nothing here was tested on a car.
 Confidence labels: **2 sources** = two listings that agree (they may share an origin, the
@@ -141,6 +144,38 @@ No BSI zone or bit for welcome lighting or follow-me-home was found for CMP cars
 - Whether the Corsa F touchscreen is a "NAC" or a newer unit is **not established**; the zone 2127 menu paths in the sources are from the 508 RXH and 3008 era.
 - Hidden cluster options: nothing sourced.
 
+## 2b. Vauxhall Corsa E (2014-2019, GM SCCS platform)
+
+Added 2026-11-12. The Corsa E is GM underneath: VINs start `W0L`/`W0V`, which `src/makes.js` already maps to
+the `gm` scan profile. It does **not** match `psa-cmp` (that needs `VXK`/`VR3` + `U`), and none of the PSA
+work (seed/key, `27 03`, `2E 2901`) applies to it. There is no coding platform for it in `codingCatalog.js`.
+
+- **Welcome lighting is a menu setting first.** On cars with the IntelliLink screen: Settings > Vehicle
+  settings > Lighting > Vehicle locator lights, set per key, with the ignition on
+  ([Corsa E forum](https://www.corsaeforums.co.uk/viewtopic.php?f=8&start=10&t=1453), [Corsa E forum, welcome lights](https://www.corsaeforums.co.uk/threads/welcome-lights.3029/)).
+  The 2014-2019 manual lists "Welcome lighting" under entry lighting. If the item is missing, a forum user
+  suggests it needs the Sight & Light pack (1 source, unconfirmed); that would be a BCM configuration change.
+- **Stalk menu:** the Corsa D "P-menu" (hold both stalks towards you for 5 s, P1 = welcome lights) is
+  reported on some Corsa E cars too (1 forum mention, [ukcorsa-d](https://www.ukcorsa-d.com/threads/secret-settings-for-your-corsa.80329/)). Not confirmed.
+- **Reach is the blocker.** GM-era Opel/Vauxhall cars put BCM, cluster (IPC), CIM and SDM on single-wire
+  CAN (OBD pin 1, 33.3 kbit/s); pins 6/14 carry engine, gearbox, ABS and steering
+  ([HIDPLANET OP-COM guide](https://hidplanet.lv/en/useful-information/diagnostics/op-com-coding), [OP-COM manual](https://eksacom.ru/shop/tao/op-com/opcom_manual.pdf)).
+  A Corsa E owner's OP-COM could not reach those modules for lack of SW-CAN
+  ([Corsa E forum](https://www.corsaeforums.co.uk/threads/op-com-can%E2%80%99t-communicate-with-all-modules.5380/)).
+  Our cable is an OBDLink EX: HS-CAN, K-line, J1850 and Ford MS-CAN (pins 3/11 at 125 kbit/s), but
+  **no** single-wire CAN ([OBDLink EX](https://www.obdlink.com/products/obdlink-ex/)). Of the OBDLink range only the
+  MX+ (Bluetooth) and the old MX have SW-CAN ([OBDLink MX+](https://www.obdlink.com/products/obdlink-mxp/)).
+  So with the EX the BCM (`241`/`641`) and cluster (`24C`/`64C`) in the `gm` profile will most likely stay
+  silent. A normal read-only scan settles it: if they answer, they're reachable on 6/14.
+  Opel's mid-speed bus is also on pins 3/11 but at 95.2 kbit/s, not Ford's 125. Whether the EX's MS-CAN
+  channel can be set to 95.2k (STN `STPBR`) is **untested**; the recorder refuses every `ST` command except
+  `STI`/`STDI`, so the app can't try it today.
+- **Protocol:** GMLAN, not UDS: reads are `1A` (1-byte ids) or `22`, writes `3B`, security `27 01/02`
+  (GM's level 01 is the normal config level, unlike PSA where it is download). None of that is in the app;
+  `1A` is not in `READ_SIDS`. From general knowledge, **not sourced here**.
+- **Not established:** whether the Corsa E BCM accepts configuration over OBD at all (dealer tools write it
+  via SPS/TIS2Web), its seed/key algorithm, and where the welcome-lighting option lives.
+
 ## 3. Excluded on purpose (the app must never offer these)
 
 Seatbelt chime or warning (VCDS 17 "disable seatbelt warning" is documented but excluded), airbag/SRS, ABS/ESC/XDS/hill hold/brake disc drying, TPMS,
@@ -166,3 +201,5 @@ On the Audi side, Audi connect/MMI online services are likewise not coding items
 6. Corsa F: which BSI variant, and is its seed/key key listed in ECU_KEYS? What is the infotainment type and its address?
 7. Corsa F: which BSI zone holds welcome lighting and follow-me-home on a CMP car (a read-only zone dump compared before and after toggling the menu setting would find it)?
 8. Corsa F: does a write need an ignition cycle or reset?
+9. Corsa E: is "Vehicle locator lights" in the car's own lighting menu? If so, no coding is needed for welcome lighting.
+10. Corsa E: does a normal scan with the EX get any answer from the BCM (`241`/`641`) or cluster (`24C`/`64C`), or are they SW-CAN only?

@@ -27,6 +27,20 @@ contextBridge.exposeInMainWorld('obd', {
   codingBackups: (vin) => ipcRenderer.invoke('coding:backups', vin),
   codingRestore: (portPath, backupId) => ipcRenderer.invoke('coding:restore', portPath, backupId),
 
+  // Developer tools (read-only). Progress arrives on onProgress.
+  devEnabled: () => ipcRenderer.invoke('dev:enabled'),
+  devAdapter: (portPath) => ipcRenderer.invoke('dev:adapter', portPath),
+  devCheck: (portPath) => ipcRenderer.invoke('dev:check', portPath),
+  devIdentify: (portPath, extraModules) => ipcRenderer.invoke('dev:identify', portPath, extraModules),
+  devSweep: (portPath, range) => ipcRenderer.invoke('dev:sweep', portPath, range),
+  devSnapshot: (portPath, options) => ipcRenderer.invoke('dev:snapshot', portPath, options),
+  devDiff: (idA, idB) => ipcRenderer.invoke('dev:diff', idA, idB),
+  devTemplate: (idA, idB, index, options) => ipcRenderer.invoke('dev:template', idA, idB, index, options),
+  devList: () => ipcRenderer.invoke('dev:list'),
+  devLoad: (id) => ipcRenderer.invoke('dev:load', id),
+  devCancel: () => ipcRenderer.invoke('dev:cancel'),
+  devCopy: (text) => ipcRenderer.invoke('dev:copy', text),
+
   historyList:() => ipcRenderer.invoke('history:list'),
   historyLoad: (id) => ipcRenderer.invoke('history:load', id),
   historyRemove: (id) => ipcRenderer.invoke('history:remove', id),
