@@ -25,6 +25,16 @@ npm install
 npm start
 ```
 
+## Install as an app (Windows)
+
+```
+npm run dist
+```
+
+builds `dist/OBD-Reader-Setup-<version>.exe`. Run it: it installs for your user (no admin) and puts
+**OBD Reader** on the desktop and in the Start menu. The installer isn't code-signed, so Windows may
+show "Windows protected your PC" for a downloaded copy: **More info**, then **Run anyway**.
+
 ## Use
 
 1. Close OBDwiz (only one program can use the cable).

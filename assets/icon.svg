@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- OBD Reader app icon: the check-engine lamp inside a dial, on the dashboard's slate.
+       Regenerate assets/icon.png with: electron scripts/make-icon.js -->
+  <defs>
+    <linearGradient id="slate" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#24303B"/>
+      <stop offset="1" stop-color="#12171D"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="108" fill="url(#slate)"/>
+  <rect x="17.5" y="17.5" width="477" height="477" rx="106.5" fill="none" stroke="#3A4754" stroke-width="3"/>
+  <!-- dial: track, value, redline (240 degree sweep, open at the bottom) -->
+  <path d="M103.6 364A176 176 0 1 1 408.4 364" fill="none" stroke="#2E3944" stroke-width="30" stroke-linecap="round"/>
+  <path d="M103.6 364A176 176 0 0 1 344 123.6" fill="none" stroke="#38C6EC" stroke-width="30" stroke-linecap="round"/>
+  <path d="M432 276A176 176 0 0 1 408.4 364" fill="none" stroke="#F05A50" stroke-width="30" stroke-linecap="round"/>
+  <!-- check-engine lamp (ISO 2575 style), lit amber -->
+  <g transform="translate(142 172) scale(6)">
+    <path fill="#F2B33D" d="M9 12h4V9h-3V6h13v3h-3v3h6l3 3h2v-3h3v13h-3v-3h-2v3l-4 4H14l-3-3H8v3H5V15h3v-3z"/>
+  </g>
+</svg>

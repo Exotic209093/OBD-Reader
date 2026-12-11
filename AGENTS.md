@@ -28,6 +28,15 @@ scans and coding need 11-bit 500k CAN (`report.coverage`: `full` or `engine`).
 - `electron scripts/snapshot.js <dir>` – demo screenshots (dashboard for both demo cars, every view,
   narrow window, lookup) + PDF for visual checks; look at them after any UI change
 
+- `npm run dist` – Windows installer in `dist/` (electron-builder, NSIS one-click per-user; desktop and
+  Start menu shortcuts). Installs to `%LOCALAPPDATA%/Programs/obd-reader`. `npmRebuild` is off:
+  serialport's prebuilt N-API binary works in Electron as is. Unsigned, so a downloaded copy gets a
+  SmartScreen warning
+- `electron scripts/make-icon.js` – renders `assets/icon.svg` to `assets/icon.png` (app and installer icon)
+
+npm 11 here blocks install scripts, so a fresh `npm install` leaves Electron without its binary: run
+`node node_modules/electron/install.js` once afterwards.
+
 T3 Code sets `ELECTRON_RUN_AS_NODE=1`; `npm start`/`npm run demo` go through
 `scripts/launch.js`, which clears it. Unset it yourself when calling `electron` directly.
 

@@ -31,12 +31,43 @@
     "demo": "node scripts/launch.js --demo",
     "test": "node --test \"test/*.test.js\"",
     "scan": "node src/cli.js",
-    "coding": "node src/codingCli.js"
+    "coding": "node src/codingCli.js",
+    "dist": "electron-builder --win"
   },
   "dependencies": {
     "serialport": "^13.0.0"
   },
   "devDependencies": {
-    "electron": "^45.0.0"
+    "electron": "^45.0.0",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.exotic209093.obdreader",
+    "productName": "OBD Reader",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "renderer/**/*",
+      "assets/icon.png",
+      "package.json"
+    ],
+    "npmRebuild": false,
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "assets/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "OBD Reader",
+      "runAfterFinish": true,
+      "artifactName": "OBD-Reader-Setup-${version}.${ext}"
+    }
   }
 }
