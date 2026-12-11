@@ -1,237 +1,392 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
   <head>
     <meta charset="utf-8" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'" />
+    <meta name="color-scheme" content="dark" />
     <title>OBD Reader</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <header class="bar">
-      <div class="brand">OBD Reader <span id="mode-tag" class="tag" title="Scans never change anything. Codes are only cleared when you press Clear codes and confirm.">read-only scan</span></div>
-      <nav class="tabs" role="tablist">
-        <button class="tab active" data-view="scan">Scan</button>
-        <button class="tab" data-view="live">Live</button>
-        <button class="tab" data-view="history">History</button>
-        <button class="tab" data-view="features">Features</button>
-        <button id="tab-dev" class="tab" data-view="dev" hidden>Dev</button>
-      </nav>
-      <div class="controls">
-        <select id="port" aria-label="Adapter port"></select>
-        <button id="refresh" class="ghost" title="Refresh ports">↻</button>
+    <!-- Title bar: name, code lookup, mode, cable -->
+    <header class="titlebar">
+      <div class="brand">
+        <svg viewBox="0 0 40 32" aria-hidden="true"><path fill="currentColor" d="M9 12h4V9h-3V6h13v3h-3v3h6l3 3h2v-3h3v13h-3v-3h-2v3l-4 4H14l-3-3H8v3H5V15h3v-3z"/></svg>
+        <span>OBD Reader</span>
+      </div>
+      <form id="lookup-form" class="lookup" role="search" autocomplete="off">
+        <label for="lookup" class="visually-hidden">Look up a fault code</label>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m13 13 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <input id="lookup" type="search" placeholder="Look up a fault code, for example P0130" maxlength="12" spellcheck="false" />
+        <div id="lookup-result" class="lookup-result" hidden></div>
+      </form>
+      <span id="mode-tag" class="tag" title="Scans never change anything. Codes are only cleared when you press Clear codes and confirm.">Read-only</span>
+      <div class="cable">
+        <label for="port">Cable</label>
+        <select id="port"></select>
+        <button id="refresh" class="icon" title="Look for the cable again" aria-label="Look for the cable again">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16 10a6 6 0 1 1-1.8-4.3M16 3.5v3.7h-3.7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
       </div>
     </header>
 
-    <main>
-      <!-- SCAN -->
-      <section id="view-scan" class="view">
-        <div class="toolbar">
-          <p id="status" class="status">Plug in the cable, turn the ignition on, then press Scan car.</p>
-          <div class="actions">
-            <button id="copy" class="ghost" hidden>Copy text</button>
-            <button id="save-txt" class="ghost" hidden>Save .txt</button>
-            <button id="save-pdf" class="ghost" hidden>Save PDF</button>
-            <button id="clear-open" class="clear-btn" hidden>Clear codes…</button>
-            <label class="check" title="Ask every diagnostic address for modules this app doesn't list, and re-check modules that stopped answering. Adds about half a minute. Done automatically on a car's first scan; later scans reuse what it found.">
-              <input type="checkbox" id="search" /> Search every address again
-            </label>
-            <button id="scan" class="primary">Scan car</button>
-          </div>
+    <!-- Status strip: connection, car, engine light and codes at a glance -->
+    <section class="strip" aria-label="Connection and car">
+      <div class="conn">
+        <span id="conn-pill" class="pill">Not connected</span>
+        <span id="conn-line" class="conn-line">No scan yet</span>
+      </div>
+      <div class="carline">
+        <div class="car-line">
+          <h1 id="car-name" class="car-name">Ready to scan</h1>
+          <button id="car-rename" class="link" hidden>Rename</button>
+          <form id="car-rename-form" class="rename" hidden>
+            <label for="car-rename-input" class="visually-hidden">Car name</label>
+            <input id="car-rename-input" type="text" maxlength="60" placeholder="For example: 2001 Boxster S" />
+            <button type="submit" class="small primary">Save name</button>
+            <button type="button" id="car-rename-cancel" class="small">Cancel</button>
+          </form>
         </div>
+        <ul id="car-facts" class="facts"><li>Plug the cable into the diagnostic socket (usually under the dashboard, driver's side) and turn the ignition on.</li></ul>
+        <ul id="code-facts" class="facts sub-facts"></ul>
+      </div>
+      <div class="strip-actions">
+        <label class="check" title="Ask every diagnostic address for modules this app doesn't list, and re-check modules that stopped answering. Adds about half a minute. Done automatically on a car's first scan; later scans reuse what it found. Only on 11-bit CAN cars.">
+          <input type="checkbox" id="search" /> Search every address
+        </label>
+        <button id="scan" class="start">Scan car</button>
+      </div>
+    </section>
 
-        <div id="clear-panel" class="clear-panel no-print" hidden>
-          <h3>Clear fault codes</h3>
-          <p class="sub">Clears every code below in one go, including the engine's misfire counters. Clearing doesn't fix anything: a real fault comes straight back, and the engine's emissions readiness resets until the car has been driven. Get airbag, ABS and brake faults checked before clearing them. Engine off, ignition on.</p>
-          <div id="clear-list"></div>
-          <div class="actions">
-            <button id="clear-cancel" class="ghost">Cancel</button>
-            <button id="clear-run" class="clear-btn">Clear all codes</button>
-          </div>
-        </div>
+    <div class="shell">
+      <nav class="side" aria-label="Sections">
+        <ul role="tablist" aria-orientation="vertical">
+          <li><button class="tab active" data-view="dash" role="tab" aria-selected="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 14a6.5 6.5 0 1 1 13 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="m10 14 3.2-4.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>Dashboard</button></li>
+          <li><button class="tab" data-view="live" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 11h3l2-5 3.5 9 2-4h4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Live data</button></li>
+          <li><button class="tab" data-view="faults" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3 2.8 16h14.4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M10 8v3.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="10" cy="13.7" r="1" fill="currentColor"/></svg>Fault codes<span id="nav-faults" class="count" hidden></span></button></li>
+          <li><button class="tab" data-view="tests" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3 7 2 2 3.5-4M3 14l2 2 3.5-4M11 7h6M11 14h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Self-tests</button></li>
+          <li><button class="tab" data-view="info" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 9v5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="10" cy="6.4" r="1" fill="currentColor"/></svg>Car details</button></li>
+          <li><button class="tab" data-view="history" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10a6.5 6.5 0 1 0 2-4.7M3.2 3.5v3.3h3.3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 6.5V10l2.5 1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>History</button></li>
+          <li><button class="tab" data-view="features" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h9M15 6h2M3 14h2M8 14h9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="13.5" cy="6" r="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="6.5" cy="14" r="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>Features</button></li>
+          <li><button class="tab" data-view="console" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m5.5 8 2.5 2-2.5 2M10 12.5h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Console</button></li>
+          <li><button id="tab-dev" class="tab" data-view="dev" role="tab" aria-selected="false" hidden><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 6 3 10l4 4M13 6l4 4-4 4M11.5 4.5l-3 11" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Dev tools</button></li>
+        </ul>
+        <dl class="side-foot">
+          <div><dt>Adapter</dt><dd id="foot-adapter">Not read yet</dd></div>
+          <div><dt>Protocol</dt><dd id="foot-protocol">Not read yet</dd></div>
+        </dl>
+      </nav>
 
-        <div id="report" hidden>
-          <div id="report-title" class="report-title"></div>
-          <div id="cleared"></div>
-          <div id="verdict" class="verdict"></div>
-          <div id="advice" class="advice"></div>
-          <div id="comparison"></div>
+      <main>
+        <p id="status" class="status" role="status" aria-live="polite">Press Scan car. A first scan of a newer car takes about a minute; older cars about half that.</p>
 
-          <h2>Overview</h2>
-          <section id="summary" class="cards"></section>
+        <!-- DASHBOARD -->
+        <section id="view-dash" class="view">
+          <div class="tiles" id="tiles"></div>
 
-          <h2>Engine fault memory</h2>
-          <div id="engine-faults"></div>
+          <div class="dials" id="dials"></div>
 
-          <h2>Misfires per cylinder <small>average over last 10 drives · this drive</small></h2>
-          <div id="misfires" class="misfires"></div>
+          <section class="panel lamps-panel" aria-label="Warning lights">
+            <div id="lamps" class="lamps" role="list" aria-label="Warning lights"></div>
+            <div class="lamps-foot">
+              <p id="verdict" class="verdict">No scan yet.</p>
+              <button id="dash-faults" class="link no-print" hidden>See what to do</button>
+            </div>
+          </section>
 
-          <h2>Emissions readiness <small>engine self-tests</small></h2>
-          <div id="readiness" class="readiness"></div>
+          <div class="dash-pair">
+            <section class="panel">
+              <header class="panel-head">
+                <h2>Live graph</h2>
+                <div class="actions">
+                  <button id="dash-live" class="small">Start live data</button>
+                </div>
+              </header>
+              <div id="dash-graph-empty" class="empty-note">Start the engine and press Start live data to watch engine speed, load, throttle and the oxygen sensors move.</div>
+              <canvas id="dash-graph" class="dash-graph" height="170" hidden></canvas>
+              <div id="dash-legend" class="legend"></div>
+            </section>
 
-          <h2>Other modules</h2>
-          <div id="module-list"></div>
-        </div>
-
-        <details id="log-wrap" class="no-print">
-          <summary>Raw adapter log</summary>
-          <pre id="log"></pre>
-        </details>
-      </section>
-
-      <!-- LIVE -->
-      <section id="view-live" class="view" hidden>
-        <div class="toolbar">
-          <p id="live-status" class="status">Start the engine, then press Start. Have a passenger watch the screen, not the driver.</p>
-          <div class="actions">
-            <button id="live-csv" class="ghost" hidden>Save CSV</button>
-            <button id="live-reset" class="ghost">Reset peaks</button>
-            <button id="live-toggle" class="primary">Start</button>
-          </div>
-        </div>
-        <div id="gauges" class="gauges"></div>
-        <div class="charts">
-          <div class="chart"><div class="k">RPM <span class="sub">last 60 s</span></div><canvas id="chart-rpm" height="120"></canvas></div>
-          <div class="chart"><div class="k">Boost (bar) <span class="sub">last 60 s</span></div><canvas id="chart-boost" height="120"></canvas></div>
-        </div>
-        <h2>Misfires this drive <small>count goes up when a cylinder misfires</small></h2>
-        <div id="live-misfires" class="live-misfires"></div>
-      </section>
-
-      <!-- HISTORY -->
-      <section id="view-history" class="view" hidden>
-        <h2>Battery <small>resting voltage, engine off · healthy 12.4-12.7 V</small></h2>
-        <div id="battery-trend" class="battery-trend"></div>
-        <h2>Saved scans</h2>
-        <div id="history-list"></div>
-      </section>
-
-      <!-- FEATURES (coding: the only tab that can write to the car) -->
-      <section id="view-features" class="view" hidden>
-        <div class="toolbar">
-          <p id="coding-status" class="status">Plug in the cable, turn the ignition on (engine off), then press Read car.</p>
-          <div class="actions">
-            <button id="coding-backups-btn" class="ghost">Backups</button>
-            <button id="coding-read" class="primary">Read car</button>
-          </div>
-        </div>
-
-        <div id="coding-intro" class="panel coding-intro">
-          <h3>Change hidden settings in your car</h3>
-          <p>Some cars have settings you can switch on or off, like lights that stay on after you lock the car. This tab reads those settings and lets you change them.</p>
-          <ul>
-            <li>It only changes saved settings. It never touches the software inside the car's computers.</li>
-            <li>The old setting is saved before every change, so you can always put it back from <strong>Backups</strong>.</li>
-            <li>Nothing is written until you press <strong>Write to car</strong> and confirm.</li>
-            <li>Engine off, ignition on, battery at 12.4 V or more. A battery charger is best. Don't unplug the cable while it works.</li>
-          </ul>
-          <div id="coding-platforms" class="platforms"></div>
-        </div>
-
-        <div id="coding-backups" class="panel" hidden></div>
-        <div id="coding-results" class="panel" hidden></div>
-        <div id="coding-car" hidden></div>
-        <div id="coding-list"></div>
-
-        <details id="coding-raw" class="coding-raw" hidden>
-          <summary>Advanced: raw coding</summary>
-          <p class="sub">For experts. This is the raw data stored in each module. A wrong value can make things in the car misbehave; the list above is safer. Click a byte to change its individual bits. Changes go into the same pending list and need the same confirmation.</p>
-          <div id="coding-raw-body"></div>
-        </details>
-
-        <div id="coding-tray" class="tray" hidden>
-          <div id="coding-review" class="review" hidden></div>
-          <div class="tray-bar">
-            <strong id="coding-tray-count"></strong>
-            <span class="grow"></span>
-            <button id="coding-discard" class="ghost">Discard</button>
-            <button id="coding-review-btn" class="ghost">Review</button>
-            <button id="coding-write" class="write-btn">Write to car…</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- DEV (hidden until --dev or Ctrl+Shift+D; every request is a read) -->
-      <section id="view-dev" class="view dev" hidden>
-        <div class="toolbar">
-          <p id="dev-status" class="status">Developer tools. Everything here only reads from the car. Ignition on, engine off.</p>
-          <div class="actions">
-            <button id="dev-cancel" class="ghost" hidden>Cancel</button>
-            <span class="badge dev-badge" title="Hidden developer panel. Ctrl+Shift+D hides it.">DEV</span>
-          </div>
-        </div>
-
-        <div class="panel">
-          <h3>Adapter</h3>
-          <div class="actions"><button id="dev-adapter-btn" class="dev-act">Check adapter</button></div>
-          <div id="dev-adapter-out"></div>
-        </div>
-
-        <div class="panel">
-          <h3>First-car check</h3>
-          <p class="sub">Adapter, battery, VIN, platform, and a read of every module in the platform list and any module found before.</p>
-          <div class="actions"><button id="dev-check-btn" class="dev-act primary">Run check</button></div>
-          <div id="dev-check-out"></div>
-        </div>
-
-        <div class="panel">
-          <h3>Identify modules</h3>
-          <p class="sub">Reads the identification data of the platform modules (after a check) plus the custom addresses below.</p>
-          <div id="dev-custom" class="dev-rows"></div>
-          <div class="actions">
-            <button id="dev-custom-add" class="ghost small">Add address</button>
-            <button id="dev-ident-btn" class="dev-act">Identify</button>
-          </div>
-          <div id="dev-ident-out"></div>
-        </div>
-
-        <div class="panel">
-          <h3>DID explorer</h3>
-          <p class="sub">Asks one module for every data identifier in a range (read-only, 22 xx xx).</p>
-          <div class="dev-form">
-            <label>Module <select id="dev-sweep-mod" class="dev-select"></select></label>
-            <label>tx <input id="dev-sweep-tx" class="mono" size="4" maxlength="3" value="70E" /></label>
-            <label>rx <input id="dev-sweep-rx" class="mono" size="4" maxlength="3" value="778" /></label>
-            <label>from <input id="dev-sweep-from" class="mono" size="5" maxlength="4" value="0000" /></label>
-            <label>to <input id="dev-sweep-to" class="mono" size="5" maxlength="4" value="00FF" /></label>
-            <button id="dev-sweep-btn" class="dev-act">Sweep</button>
-          </div>
-          <div id="dev-sweep-out"></div>
-        </div>
-
-        <div class="panel">
-          <h3>Find a setting</h3>
-          <p class="sub">Snapshot, change one setting in the car's own menu, snapshot again, compare. Snapshots read every platform module's catalogue DIDs (coding 0600 and the features' DIDs) plus the extra DIDs below.</p>
-          <div class="dev-form">
-            <label>Extra DIDs <input id="dev-snap-dids" class="mono" size="34" placeholder="e.g. 0010,0020 (hex, optional)" /></label>
-          </div>
-          <ol class="dev-steps">
-            <li>
-              <div class="dev-form">
-                <label>Name A <input id="dev-snap-a-name" class="mono" size="16" maxlength="40" value="a-before" /></label>
-                <button id="dev-snap-a" class="dev-act">Snapshot A</button>
-                <span id="dev-snap-a-info" class="sub"></span>
+            <section class="panel">
+              <header class="panel-head"><h2>Emissions self-tests</h2></header>
+              <ul id="dash-tests" class="checklist"><li class="muted">Scan the car to see which self-tests have finished.</li></ul>
+              <div class="panel-actions">
+                <button id="dash-clear" class="small clear-btn" hidden>Clear codes…</button>
+                <button id="dash-freeze" class="small" hidden>Freeze frame</button>
+                <button id="dash-pdf" class="small" hidden>Save PDF report</button>
               </div>
-            </li>
-            <li>Change <strong>one</strong> setting in the car's own menu (ignition stays on).</li>
-            <li>
-              <div class="dev-form">
-                <label>Name B <input id="dev-snap-b-name" class="mono" size="16" maxlength="40" value="b-after" /></label>
-                <button id="dev-snap-b" class="dev-act">Snapshot B</button>
-                <span id="dev-snap-b-info" class="sub"></span>
-              </div>
-            </li>
-            <li><button id="dev-compare" class="dev-act primary" disabled>Compare A and B</button></li>
-          </ol>
-          <div id="dev-diff-out"></div>
-        </div>
+            </section>
+          </div>
+        </section>
 
-        <div class="panel">
-          <h3>Saved results</h3>
-          <div class="actions"><button id="dev-saved-refresh" class="ghost small">Refresh</button></div>
-          <div id="dev-saved-out"></div>
-        </div>
-      </section>
-    </main>
+        <!-- FAULT CODES -->
+        <section id="view-faults" class="view report-view" hidden>
+          <header class="view-head">
+            <h2 class="view-title">Fault codes</h2>
+            <div class="actions no-print">
+              <button id="copy" hidden>Copy text</button>
+              <button id="save-txt" hidden>Save .txt</button>
+              <button id="save-pdf" hidden>Save PDF</button>
+              <button id="clear-open" class="clear-btn" hidden>Clear codes…</button>
+            </div>
+          </header>
+          <p id="report-title" class="sub"></p>
+
+          <div id="clear-panel" class="clear-panel no-print" hidden>
+            <h3>Clear fault codes</h3>
+            <p>Clears every code below in one go, including the engine's misfire counters. Clearing doesn't fix anything: a real fault comes straight back, and the engine's self-tests reset until the car has been driven. Get airbag, ABS and brake faults checked before clearing them. Engine off, ignition on.</p>
+            <div id="clear-list"></div>
+            <div class="actions">
+              <button id="clear-cancel">Cancel</button>
+              <button id="clear-run" class="clear-btn">Clear all codes</button>
+            </div>
+          </div>
+
+          <div id="no-report-faults" class="empty-note">Scan the car to read its fault codes.</div>
+          <div class="report-part" hidden>
+            <div id="cleared"></div>
+            <div id="coverage"></div>
+            <section class="panel">
+              <header class="panel-head"><h2>What to do</h2></header>
+              <ol id="advice" class="advice"></ol>
+            </section>
+            <section class="panel" id="comparison-sect" hidden>
+              <header class="panel-head"><h2>Since last scan</h2></header>
+              <div id="comparison"></div>
+            </section>
+            <section class="panel" id="faults-panel">
+              <header class="panel-head"><h2>Codes stored in the engine</h2></header>
+              <div id="engine-faults"></div>
+            </section>
+            <section class="panel">
+              <header class="panel-head"><h2>Other systems</h2></header>
+              <div id="module-list"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- SELF-TESTS -->
+        <section id="view-tests" class="view report-view" hidden>
+          <header class="view-head"><h2 class="view-title">Self-tests and misfires</h2></header>
+          <div id="no-report-tests" class="empty-note">Scan the car to see its emissions self-tests and misfire counters.</div>
+          <div class="report-part" hidden>
+            <section class="panel">
+              <header class="panel-head"><h2>Emissions self-tests</h2></header>
+              <div id="readiness" class="readiness"></div>
+            </section>
+            <section class="panel" id="misfire-sect">
+              <header class="panel-head"><h2>Misfires</h2></header>
+              <div id="misfires" class="misfires"></div>
+            </section>
+          </div>
+        </section>
+
+        <!-- CAR DETAILS -->
+        <section id="view-info" class="view report-view" hidden>
+          <header class="view-head"><h2 class="view-title">Car details</h2></header>
+          <div id="no-report-info" class="empty-note">Scan the car to read its engine data and identity.</div>
+          <div class="report-part" hidden>
+            <section class="panel">
+              <header class="panel-head"><h2>Engine data</h2></header>
+              <div id="engine-data"></div>
+            </section>
+            <section class="panel">
+              <header class="panel-head"><h2>About this scan</h2></header>
+              <dl id="summary" class="spec"></dl>
+            </section>
+          </div>
+        </section>
+
+        <!-- LIVE -->
+        <section id="view-live" class="view" hidden>
+          <header class="view-head">
+            <h2 class="view-title">Live data</h2>
+            <div class="actions">
+              <button id="live-csv" hidden>Save CSV</button>
+              <button id="live-reset">Reset highest</button>
+              <button id="live-toggle" class="start">Start</button>
+            </div>
+          </header>
+          <p id="live-meta" class="sub">Start the engine, then press Start. Have a passenger watch the screen, not the driver.</p>
+          <p id="live-status" class="status" role="status" aria-live="polite">Not connected.</p>
+
+          <div class="dials" id="live-dials"></div>
+          <div id="gauges" class="gauges"></div>
+
+          <div class="charts">
+            <figure class="panel chart" id="chart-o2-wrap" hidden>
+              <figcaption>Oxygen sensors, volts, last 20 seconds</figcaption>
+              <canvas id="chart-o2" height="150"></canvas>
+              <div id="o2-legend" class="legend"></div>
+              <p class="sub">A working front sensor (sensor 1) swings quickly between about 0.1 and 0.9 V once the engine is warm. One that stays flat or moves slowly is lazy or failing; one stuck at 0 V points to wiring. Rear sensors (sensor 2) should stay fairly steady.</p>
+            </figure>
+            <figure class="panel chart">
+              <figcaption>Engine speed, rpm, last 60 seconds</figcaption>
+              <canvas id="chart-rpm" height="120"></canvas>
+            </figure>
+            <figure class="panel chart" id="chart-boost-wrap">
+              <figcaption>Boost, bar, last 60 seconds</figcaption>
+              <canvas id="chart-boost" height="120"></canvas>
+            </figure>
+          </div>
+
+          <section class="panel" id="live-misfire-sect">
+            <header class="panel-head"><h2>Misfires this drive</h2></header>
+            <p class="sub">The count goes up when a cylinder misfires. Only on CAN cars.</p>
+            <div id="live-misfires" class="live-misfires"></div>
+          </section>
+        </section>
+
+        <!-- HISTORY -->
+        <section id="view-history" class="view" hidden>
+          <header class="view-head"><h2 class="view-title">History</h2></header>
+          <div id="history-list"></div>
+          <section class="panel">
+            <header class="panel-head"><h2>Battery over time</h2></header>
+            <p class="sub">Resting voltage with the engine off, one line per car. Healthy is 12.4 to 12.7 V.</p>
+            <div id="battery-trend" class="battery-trend"></div>
+          </section>
+        </section>
+
+        <!-- FEATURES (coding: the only tab that can write to the car) -->
+        <section id="view-features" class="view" hidden>
+          <div class="toolbar">
+            <p id="coding-status" class="status">Plug in the cable, turn the ignition on (engine off), then press Read car.</p>
+            <div class="actions">
+              <button id="coding-backups-btn" class="ghost">Backups</button>
+              <button id="coding-read" class="primary">Read car</button>
+            </div>
+          </div>
+
+          <div id="coding-intro" class="panel coding-intro">
+            <h3>Change hidden settings in your car</h3>
+            <p>Some cars have settings you can switch on or off, like lights that stay on after you lock the car. This tab reads those settings and lets you change them.</p>
+            <ul>
+              <li>It only changes saved settings. It never touches the software inside the car's computers.</li>
+              <li>The old setting is saved before every change, so you can always put it back from <strong>Backups</strong>.</li>
+              <li>Nothing is written until you press <strong>Write to car</strong> and confirm.</li>
+              <li>Engine off, ignition on, battery at 12.4 V or more. A battery charger is best. Don't unplug the cable while it works.</li>
+              <li>Only cars on 11-bit 500k CAN (most from 2008 on) can be coded.</li>
+            </ul>
+            <div id="coding-platforms" class="platforms"></div>
+          </div>
+
+          <div id="coding-backups" class="panel" hidden></div>
+          <div id="coding-results" class="panel" hidden></div>
+          <div id="coding-car" hidden></div>
+          <div id="coding-list"></div>
+
+          <details id="coding-raw" class="coding-raw" hidden>
+            <summary>Advanced: raw coding</summary>
+            <p class="sub">For experts. This is the raw data stored in each module. A wrong value can make things in the car misbehave; the list above is safer. Click a byte to change its individual bits. Changes go into the same pending list and need the same confirmation.</p>
+            <div id="coding-raw-body"></div>
+          </details>
+
+          <div id="coding-tray" class="tray" hidden>
+            <div id="coding-review" class="review" hidden></div>
+            <div class="tray-bar">
+              <strong id="coding-tray-count"></strong>
+              <span class="grow"></span>
+              <button id="coding-discard" class="ghost">Discard</button>
+              <button id="coding-review-btn" class="ghost">Review</button>
+              <button id="coding-write" class="write-btn">Write to car…</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- CONSOLE -->
+        <section id="view-console" class="view" hidden>
+          <header class="view-head">
+            <h2 class="view-title">Console</h2>
+            <div class="actions"><button id="log-copy">Copy log</button></div>
+          </header>
+          <p class="sub">Every command sent to the cable and every reply, for the last scan, clear or live session. Useful when asking for help with a car that won't connect.</p>
+          <pre id="log" class="log">Nothing sent yet.</pre>
+        </section>
+
+        <!-- DEV (hidden until --dev or Ctrl+Shift+D; every request is a read) -->
+        <section id="view-dev" class="view dev" hidden>
+          <div class="toolbar">
+            <p id="dev-status" class="status">Developer tools. Everything here only reads from the car. Ignition on, engine off.</p>
+            <div class="actions">
+              <button id="dev-cancel" class="ghost" hidden>Cancel</button>
+              <span class="badge dev-badge" title="Hidden developer panel. Ctrl+Shift+D hides it.">DEV</span>
+            </div>
+          </div>
+
+          <div class="panel">
+            <h3>Adapter</h3>
+            <div class="actions"><button id="dev-adapter-btn" class="dev-act">Check adapter</button></div>
+            <div id="dev-adapter-out"></div>
+          </div>
+
+          <div class="panel">
+            <h3>First-car check</h3>
+            <p class="sub">Adapter, battery, VIN, platform, and a read of every module in the platform list and any module found before.</p>
+            <div class="actions"><button id="dev-check-btn" class="dev-act primary">Run check</button></div>
+            <div id="dev-check-out"></div>
+          </div>
+
+          <div class="panel">
+            <h3>Identify modules</h3>
+            <p class="sub">Reads the identification data of the platform modules (after a check) plus the custom addresses below.</p>
+            <div id="dev-custom" class="dev-rows"></div>
+            <div class="actions">
+              <button id="dev-custom-add" class="ghost small">Add address</button>
+              <button id="dev-ident-btn" class="dev-act">Identify</button>
+            </div>
+            <div id="dev-ident-out"></div>
+          </div>
+
+          <div class="panel">
+            <h3>DID explorer</h3>
+            <p class="sub">Asks one module for every data identifier in a range (read-only, 22 xx xx).</p>
+            <div class="dev-form">
+              <label>Module <select id="dev-sweep-mod" class="dev-select"></select></label>
+              <label>tx <input id="dev-sweep-tx" class="mono" size="4" maxlength="3" value="70E" /></label>
+              <label>rx <input id="dev-sweep-rx" class="mono" size="4" maxlength="3" value="778" /></label>
+              <label>from <input id="dev-sweep-from" class="mono" size="5" maxlength="4" value="0000" /></label>
+              <label>to <input id="dev-sweep-to" class="mono" size="5" maxlength="4" value="00FF" /></label>
+              <button id="dev-sweep-btn" class="dev-act">Sweep</button>
+            </div>
+            <div id="dev-sweep-out"></div>
+          </div>
+
+          <div class="panel">
+            <h3>Find a setting</h3>
+            <p class="sub">Snapshot, change one setting in the car's own menu, snapshot again, compare. Snapshots read every platform module's catalogue DIDs (coding 0600 and the features' DIDs) plus the extra DIDs below.</p>
+            <div class="dev-form">
+              <label>Extra DIDs <input id="dev-snap-dids" class="mono" size="34" placeholder="e.g. 0010,0020 (hex, optional)" /></label>
+            </div>
+            <ol class="dev-steps">
+              <li>
+                <div class="dev-form">
+                  <label>Name A <input id="dev-snap-a-name" class="mono" size="16" maxlength="40" value="a-before" /></label>
+                  <button id="dev-snap-a" class="dev-act">Snapshot A</button>
+                  <span id="dev-snap-a-info" class="sub"></span>
+                </div>
+              </li>
+              <li>Change <strong>one</strong> setting in the car's own menu (ignition stays on).</li>
+              <li>
+                <div class="dev-form">
+                  <label>Name B <input id="dev-snap-b-name" class="mono" size="16" maxlength="40" value="b-after" /></label>
+                  <button id="dev-snap-b" class="dev-act">Snapshot B</button>
+                  <span id="dev-snap-b-info" class="sub"></span>
+                </div>
+              </li>
+              <li><button id="dev-compare" class="dev-act primary" disabled>Compare A and B</button></li>
+            </ol>
+            <div id="dev-diff-out"></div>
+          </div>
+
+          <div class="panel">
+            <h3>Saved results</h3>
+            <div class="actions"><button id="dev-saved-refresh" class="ghost small">Refresh</button></div>
+            <div id="dev-saved-out"></div>
+          </div>
+        </section>
+      </main>
+    </div>
 
     <script src="renderer.js"></script>
   </body>

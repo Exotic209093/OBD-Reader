@@ -3,7 +3,7 @@
 // changes, so modules that only allow clearing in a dealer session refuse
 // and say so.
 const d = require('./decode');
-const { init, connect, target, request, recorder, READ_SIDS } = require('./scan');
+const { init, link, target, request, recorder, READ_SIDS } = require('./scan');
 
 // Clear services: 04 OBD/GMLAN clear, 14 UDS/KWP clear.
 const CLEAR_SIDS = [...READ_SIDS, 0x04, 0x14];
@@ -40,22 +40,31 @@ function outcome(name, reply) {
 
 // targets: { engine: bool (OBD mode 04 to all engine/emissions ECUs),
 //            modules: [{ name, tx, rx, protocol }] from a scan report }
-async function clearFaults(adapter, targets, onProgress = () => {}) {
+// options.hint: protocol the car used last time (see link()).
+async function clearFaults(adapter, targets, onProgress = () => {}, { hint = null } = {}) {
   checkTargets(targets);
   const transcript = [];
   const elm = recorder(adapter, transcript, CLEAR_SIDS);
   await init(elm);
-  const error = await connect(elm);
-  if (error) throw new Error(error);
+  const l = await link(elm, { hint });
+  if (l.error) throw new Error(l.error);
+  const framing = d.framingFor(l.protocol);
+  const can11 = l.protocol === 6;
 
   const results = [];
   if (targets.engine) {
     onProgress('Clearing engine codes');
-    await elm.send('ATSH7DF');
-    await elm.send('ATCRA');
-    results.push(outcome('Engine (OBD)', await request(elm, '04', 0x04)));
+    // Mode 04 goes to every OBD unit. On CAN 11-bit the default header is
+    // already 7DF after a reset, but set it in case; other protocols keep
+    // their own default functional header.
+    if (can11) {
+      await elm.send('ATSH7DF');
+      await elm.send('ATCRA');
+    }
+    results.push(outcome('Engine (OBD)', await request(elm, '04', 0x04, 3, framing)));
   }
-  for (const m of targets.modules) {
+  // Module addresses are 11-bit CAN ids, read on a CAN 11-bit 500k scan.
+  for (const m of can11 ? targets.modules : []) {
     onProgress(`Clearing ${m.name}`);
     try {
       await target(elm, m);
@@ -65,9 +74,13 @@ async function clearFaults(adapter, targets, onProgress = () => {}) {
       results.push({ name: m.name, ok: false, error: `adapter error: ${err.message}` });
     }
   }
-  await elm.send('ATFCSM0');
-  await elm.send('ATCRA');
-  return { at: new Date().toISOString(), results, transcript };
+  if (!can11) {
+    for (const m of targets.modules) results.push({ name: m.name, ok: false, error: 'not reachable on this car\'s protocol' });
+  } else {
+    await elm.send('ATFCSM0');
+    await elm.send('ATCRA');
+  }
+  return { at: new Date().toISOString(), protocol: l.protocol, results, transcript };
 }
 
 module.exports = { clearFaults, CLEAR_SIDS };

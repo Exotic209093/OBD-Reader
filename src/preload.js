@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('obd', {
   onLiveData: subscribe('live:data'),
   onLiveError: subscribe('live:error'),
   onLiveStopped: subscribe('live:stopped'),
+  onLiveInfo: subscribe('live:info'),
 
   // Coding (writes to the car). Progress arrives on the same channel as scans (onProgress).
   codingPlatforms: () => ipcRenderer.invoke('coding:platforms'),
@@ -43,7 +44,9 @@ contextBridge.exposeInMainWorld('obd', {
 
   historyList:() => ipcRenderer.invoke('history:list'),
   historyLoad: (id) => ipcRenderer.invoke('history:load', id),
+  lookupCode: (query) => ipcRenderer.invoke('codes:lookup', query),
   historyRemove: (id) => ipcRenderer.invoke('history:remove', id),
+  nameCar: (car, name) => ipcRenderer.invoke('car:name', car, name),
   markRepaired: (id, note) => ipcRenderer.invoke('repair:mark', id, note),
   saveLiveCsv: (samples) => ipcRenderer.invoke('live:saveCsv', samples),
 

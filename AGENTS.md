@@ -9,16 +9,24 @@ UDS 19 (NRC 11); the GMLAN A9 path in `src/scan.js` is not yet confirmed on the 
 GM-era Vauxhalls (`W0L`/`W0V` -> `gm` profile, e.g. Corsa E) are not `psa-cmp` and have no coding platform; their
 BCM and cluster are most likely on single-wire CAN (pin 1), which the OBDLink EX can't reach
 (`docs/coding-research.md` section 2b). Corsa coding is shelved; the S1 is the only active coding target.
+Also used on a 2001 Porsche Boxster S (ISO 9141-2 K-line, no VIN, engine only) with an
+OBDLink EX that enumerates as COM3 on this machine. ATI on OBDLink cables says "ELM327 v1.4b";
+STDI gives the real model (OBDLink EX r2.7.1). Every OBD-II protocol scans the engine; module
+scans and coding need 11-bit 500k CAN (`report.coverage`: `full` or `engine`).
 
 ## Commands
 
-- `npm start` – run the app (`npm run demo` replays a recorded scan, no car needed)
-- `npm test` – node:test suite; S1 fixtures are real replies, GM/Ford/KWP/search/clear ones are synthetic
+- `npm start` – run the app (`npm run demo` replays a scan, no car needed; cable `DEMO` = S1 CAN,
+  `DEMO-KLINE` = Boxster K-line)
+- `npm test` – node:test suite; S1 fixtures are real replies, GM/Ford/KWP/search/clear ones are synthetic;
+  `test/protocols.test.js` covers K-line, KWP, J1850-style and 29-bit CAN (Boxster replies shaped on a real read)
 - `npm run scan -- COM7 [--json] [--search]` – CLI scan (`--search` = probe every address)
 - `electron scripts/snapshot.js <dir>` – demo screenshots + PDF for visual checks
 - `npm run coding -- <COM7|DEMO> <cmd>` – read-only coding dev CLI: `adapter`, `check` (run this first on a
   new car/cable), `ident`, `dids <tx> <rx> <from>-<to>`, `read <tx> <rx> <did>`, `snap <name>`, `diff <a> <b>`, `list`
 - `npm start -- --dev` – shows the hidden Dev tab (also Ctrl+Shift+D): same read-only tools in the app
+- `electron scripts/snapshot.js <dir>` – demo screenshots (dashboard for both demo cars, every view,
+  narrow window, lookup) + PDF for visual checks; look at them after any UI change
 
 T3 Code sets `ELECTRON_RUN_AS_NODE=1`; `npm start`/`npm run demo` go through
 `scripts/launch.js`, which clears it. Unset it yourself when calling `electron` directly.
@@ -27,7 +35,11 @@ T3 Code sets `ELECTRON_RUN_AS_NODE=1`; `npm start`/`npm run demo` go through
 
 Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/workflows/test.yml` (npm test on Ubuntu + Windows).
 
-- `src/elm.js` serial transport; `src/decode.js` pure parsers (ISO-TP, DTCs, VAG extended data)
+- `src/elm.js` serial transport; `src/decode.js` pure parsers (framing per protocol via `framingFor`:
+  can11/can29/iso/kwp; ISO-TP, DTCs, PIDs and bitmaps, mode 09, VAG extended data). Every decoder
+  takes a trailing `framing` argument (default can11)
+- `src/engineData.js` labels/groups for engine data (`dataRows`) and the merged OBD code list
+  (`obdCodes`); `main.js` `withCarName` attaches them as `report.view` for the renderer
 - `src/makes.js` per-make profiles + `MAKES` table (VIN WMI -> profile, tool); add new brands here.
   Only `vag` is `verified`; gm/ford/hyundaiKia addresses are from public docs, not yet tried on a car
 - `src/scan.js` scan sequence, UDS/KWP/GMLAN fault readers, module search (0x600-0x7F7 after an
@@ -41,7 +53,10 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   (`ReplayElm.fromTranscript(report.transcript)` replays any saved scan; scans save their raw transcript
   with per-request ms as a 4th column, plus `report.timings` per step)
 - `recorder().ensure()` skips AT settings already in effect; `target()` uses it, so per-module setup is cheap
-- `src/main.js` Electron main + IPC; `src/preload.js` bridge; `renderer/` UI
+- `src/main.js` Electron main + IPC; `src/preload.js` bridge; `renderer/` UI (dark dashboard with
+  sidebar views; design rules in `docs/design.md`, tokens at the top of `renderer/styles.css`)
+- Car identity: `report.carKey` (VIN, or `car-<hash>` fingerprint without one); `history.js` groups,
+  compares, names (`cars.json`) and stores repairs by it; `lastProtocol()` is the connect hint
 - Coding (design + safety rules: `docs/coding.md`; per-car findings + sources: `docs/coding-research.md`):
   `src/coding.js` read/plan/write with its own per-request allowlist (`codingAllowed`);
   `src/codingCatalog.js` platforms (VIN match, modules, `writable`, never-codeable addresses);
@@ -68,3 +83,6 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   the car has been probed read-only (reach over pins 6/14, gateway, BSI variant and key).
   New features stay `verified: false` until written and read back on a real car.
 - VAG timestamp in 19 06 extended data is bit-packed from byte 9 bit 0 (see `parseVagExtData`).
+- UI changes follow `docs/design.md` (layout from the owner's sketch, tokens, words). Keep the
+  Features (coding) markup and code separate from the scan UI. Check with the snapshot script.
+- New features should cover every protocol, not just CAN: test against `ReplayElm.boxster()` too.

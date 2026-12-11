@@ -7,19 +7,25 @@ const { clearFaults } = require('./clear');
 const { ReplayElm } = require('./replay');
 const { LiveSession, samplesToCsv } = require('./live');
 const { buildAdvice } = require('./advice');
-const { History, compareReports } = require('./history');
+const { History, compareReports, carOf } = require('./history');
 const { reportText } = require('./reportText');
+const { dataRows, obdCodes } = require('./engineData');
+const { lookup, codeFamily } = require('./codes');
 const { readCoding, planChanges, writeCoding, planRestore } = require('./coding');
 const { CodingStore } = require('./codingStore');
 const { PLATFORMS, canWrite } = require('./codingCatalog');
 const explore = require('./explore');
 const { ExploreStore } = require('./exploreStore');
 
-// --demo replays a recorded scan instead of using a real cable.
+// --demo replays recorded scans instead of using a real cable: the 2016 Audi
+// S1 (CAN, every module) and a 2001 Porsche Boxster S (K-line, engine only).
 const DEMO = process.argv.includes('--demo');
 // --dev shows the Developer tab straight away (Ctrl+Shift+D toggles it either way).
 const DEV = process.argv.includes('--dev');
-const DEMO_PORT = { path: 'DEMO', label: 'Demo (recorded Audi S1 scan)', likelyAdapter: true };
+const DEMO_PORTS = [
+  { path: 'DEMO', label: 'Demo: 2016 Audi S1 (CAN)', likelyAdapter: true },
+  { path: 'DEMO-KLINE', label: 'Demo: 2001 Porsche Boxster S (K-line)', likelyAdapter: true },
+];
 
 let win;
 let busy = null; // 'scan' | 'live' | 'clear' | 'coding' | 'dev'
@@ -34,7 +40,7 @@ function createWindow() {
     width: 1140,
     height: 860,
     minWidth: 780,
-    backgroundColor: '#0f1115',
+    backgroundColor: '#e9ece9',
     title: 'OBD Reader',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -51,8 +57,10 @@ const sendToUi = (channel, payload) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 };
 
-function adapterFor(portPath, log, delayMs = 0) {
-  return portPath === DEMO_PORT.path ? new ReplayElm(log, delayMs) : new Elm(log);
+function adapterFor(portPath, log, delayMs = 0, { live = false } = {}) {
+  if (DEMO && portPath === 'DEMO') return new ReplayElm(log, delayMs);
+  if (DEMO && portPath === 'DEMO-KLINE') return ReplayElm.boxster(log, delayMs, { live });
+  return new Elm(log);
 }
 
 function claim(kind) {
@@ -70,19 +78,28 @@ function claim(kind) {
   busy = kind;
 }
 
-ipcMain.handle('ports:list', async () => (DEMO ? [DEMO_PORT] : Elm.listPorts()));
+ipcMain.handle('ports:list', async () => (DEMO ? DEMO_PORTS : Elm.listPorts()));
 
 async function scanAndSave(elm, options, extra = {}) {
-  const memory = (vin) => history.carMemory(vin);
-  const report = await scan(elm, (label) => sendToUi('scan:progress', label), { ...options, memory });
+  const memory = (car) => history.carMemory(car);
+  const report = await scan(elm, (label) => sendToUi('scan:progress', label), { ...options, memory, hint: history.lastProtocol() });
   if (report.error) return report;
   Object.assign(report, extra);
   report.advice = buildAdvice(report, history.adviceContext(report));
-  const prev = history.latest(report.vin);
+  const prev = history.latest(carOf(report));
   if (prev) report.comparison = compareReports(prev, report);
   history.save(report);
-  return report;
+  return withCarName(report);
 }
+
+// What the page shows besides the saved report: the car's name (looked up
+// fresh, so a rename shows on old scans too) and the engine data rows.
+const withCarName = (report) => ({
+  ...report,
+  carName: history.carName(report),
+  carNamed: Boolean(history.carNames()[carOf(report)]),
+  view: { dataRows: dataRows(report.engine), obdCodes: obdCodes(report) },
+});
 
 ipcMain.handle('scan:run', async (_e, portPath, options = {}) => {
   claim('scan');
@@ -115,7 +132,7 @@ ipcMain.handle('clear:run', async (_e, portPath, targets, options = {}) => {
   const elm = adapterFor(portPath, (line) => sendToUi('scan:log', line));
   try {
     await elm.open(portPath);
-    const cleared = await clearFaults(elm, targets, (label) => sendToUi('scan:progress', label));
+    const cleared = await clearFaults(elm, targets, (label) => sendToUi('scan:progress', label), { hint: history.lastProtocol() });
     return await scanAndSave(elm, { search: options.search === true }, { cleared });
   } finally {
     await elm.close();
@@ -456,14 +473,15 @@ ipcMain.handle('dev:copy', (_e, text) => {
 
 ipcMain.handle('live:start', async (_e, portPath) => {
   claim('live');
-  const elm = adapterFor(portPath, () => {}, 40);
+  const elm = adapterFor(portPath, () => {}, 40, { live: true });
   try {
     await elm.open(portPath);
   } catch (err) {
     busy = null;
     throw err;
   }
-  live = new LiveSession(elm, (sample) => sendToUi('live:data', sample));
+  live = new LiveSession(elm, (sample) => sendToUi('live:data', sample), { hint: history.lastProtocol() });
+  live.onInfo = (info) => sendToUi('live:info', info);
   live
     .start()
     .catch((err) => sendToUi('live:error', err.message))
@@ -483,12 +501,20 @@ ipcMain.handle('live:stop', () => {
 // then redo the advice for the shown scan so it takes the repair into account.
 ipcMain.handle('repair:mark', (_e, id, note) => {
   const saved = history.load(String(id));
-  if (!saved.vin) throw new Error('This scan has no VIN, so the repair can\'t be linked to the car.');
-  history.addRepair(saved.vin, typeof note === 'string' ? note.slice(0, 200) : '');
+  const car = carOf(saved);
+  if (!car) throw new Error('This scan can\'t be linked to a car, so the repair can\'t be saved.');
+  history.addRepair(car, typeof note === 'string' ? note.slice(0, 200) : '');
   // adviceContext only counts repairs made before the scan; this one is newer.
-  saved.advice = buildAdvice(saved, { ...history.adviceContext(saved), repairs: history.repairs(saved.vin) });
+  saved.advice = buildAdvice(saved, { ...history.adviceContext(saved), repairs: history.repairs(car) });
   history.save(saved);
-  return saved;
+  return withCarName(saved);
+});
+
+// Give a car a name ("Dad's Boxster"); an empty name goes back to the default.
+ipcMain.handle('car:name', (_e, car, name) => {
+  if (typeof name !== 'string' || name.length > 200) throw new Error('Invalid name.');
+  history.nameCar(car, name);
+  return history.carNames();
 });
 
 ipcMain.handle('live:saveCsv', async (_e, samples) => {
@@ -504,7 +530,29 @@ ipcMain.handle('live:saveCsv', async (_e, samples) => {
 });
 
 ipcMain.handle('history:list', () => history.list());
-ipcMain.handle('history:load', (_e, id) => history.load(id));
+ipcMain.handle('history:load', (_e, id) => withCarName(history.load(id)));
+
+// Fault code lookup from the title bar: 'P0130', 'p0130', or a VAG number like '16684'.
+ipcMain.handle('codes:lookup', (_e, query) => {
+  const q = String(query || '').trim().toUpperCase();
+  const sae = /^[PCBU][0-3][0-9A-F]{3}$/.test(q) ? q : null;
+  const number = /^\d{4,6}$/.test(q) ? q : null;
+  if (!sae && !number) return { query: q, valid: false };
+  const k = lookup({ sae, number });
+  const fam = sae ? codeFamily(sae) : null;
+  return {
+    query: q,
+    valid: true,
+    found: Boolean(k),
+    title: k ? k.title : null,
+    severity: k ? k.severity || 'info' : null,
+    what: k ? k.what || null : null,
+    fixes: k ? k.fixes || [] : [],
+    cost: k ? k.cost || null : null,
+    sae: k && k.sae ? k.sae : sae,
+    family: fam ? { system: fam.system, group: fam.group, generic: fam.generic } : null,
+  };
+});
 ipcMain.handle('history:remove', (_e, id) => history.remove(id));
 
 ipcMain.handle('report:copy', (_e, report) => {
