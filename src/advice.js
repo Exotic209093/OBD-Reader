@@ -1,5 +1,5 @@
 // Turns a scan report into a prioritised, plain-English action list.
-const { lookup } = require('./codes');
+const { lookup, codeFamily } = require('./codes');
 const { PROFILES } = require('./makes');
 
 const RANK = { stop: 0, caution: 1, info: 2, ok: 3 };
@@ -11,14 +11,19 @@ function faultAdvice(fault, moduleName, tool) {
   const pending = fault.status === PENDING;
   const code = [fault.number, fault.sae].filter(Boolean).join(' / ');
   if (!k) {
+    // Not in the table: the code's structure still says which system it is
+    // about and whether its meaning is standard or set by the manufacturer.
+    const fam = codeFamily((fault.sae || '').split(' ')[0]);
+    const about = fam ? (fam.group || fam.system).toLowerCase() : null;
+    const maker = fam && !fam.generic ? ' Its meaning is set by the car maker, so generic code lists won\'t have it.' : '';
     return {
       severity: 'info',
-      title: `Unknown fault ${code} in ${moduleName}`,
-      what: active
+      title: about ? `Unknown ${about} fault ${code} in ${moduleName}` : `Unknown fault ${code} in ${moduleName}`,
+      what: (active
         ? 'The module reports this fault as active right now, but this app doesn\'t know what it means yet.'
         : pending
           ? 'Pending fault (seen once, not confirmed yet) that this app doesn\'t recognise.'
-          : 'Stored fault this app doesn\'t recognise yet.',
+          : 'Stored fault this app doesn\'t recognise yet.') + maker,
       fixes: [`Read this module with ${tool} to get the full description.`],
       code,
       module: moduleName,
@@ -153,6 +158,34 @@ function readinessAdvice(monitor, engineName) {
   };
 }
 
+// Codes cleared (or the battery disconnected) a short while ago: everything
+// looks clean until faults come back and self-tests finish. Worth knowing when
+// buying a used car, or after a garage visit.
+const RECENT_KM = 100;
+const RECENT_WARMUPS = 10;
+
+function clearedAdvice(data, monitor, engineName) {
+  if (!data) return null;
+  const km = data.distanceSinceClear;
+  const warm = data.warmupsSinceClear;
+  const recentKm = typeof km === 'number' && km < RECENT_KM;
+  const recentWarm = typeof warm === 'number' && warm < RECENT_WARMUPS;
+  if (!recentKm && !recentWarm) return null;
+  const since = [recentKm ? `${km} km` : null, typeof warm === 'number' ? `${warm} warm-up${warm === 1 ? '' : 's'}` : null].filter(Boolean).join(' and ');
+  const waiting = monitor && monitor.readiness ? monitor.readiness.filter((r) => !r.complete).length : 0;
+  return {
+    severity: 'info',
+    title: 'Fault codes were cleared recently',
+    what: `The engine says its codes were cleared, or the battery was disconnected, ${since} ago. A clean scan means less until the car has been driven for a while: real faults come back and the self-tests need to finish first.${waiting ? ` ${waiting} self-test${waiting === 1 ? ' is' : 's are'} still not finished.` : ''}`,
+    fixes: [
+      'If you cleared them yourself, nothing to do: scan again after a week of normal driving.',
+      'Buying this car? Ask the seller why the codes were cleared, and scan again after a test drive.',
+    ],
+    code: 'Mode 01',
+    module: engineName,
+  };
+}
+
 // ctx (optional, from History.adviceContext): repairs and earlier scans of this car.
 function buildAdvice(report, ctx = {}) {
   const items = [];
@@ -162,11 +195,13 @@ function buildAdvice(report, ctx = {}) {
   // Scans saved before make profiles existed were all from the Audi S1.
   const tool = report.make ? report.make.tool || PROFILES[report.make.profile].tool : PROFILES.vag.tool;
 
+  const data = e.data || {};
   if (e.monitor && e.monitor.mil) {
+    const km = data.distanceMil;
     items.push({
       severity: 'caution',
       title: 'Check engine light is on',
-      what: 'The engine has a confirmed emissions-related fault. If the light is flashing, an active misfire is damaging the catalytic converter: pull over.',
+      what: `The engine has a confirmed emissions-related fault.${typeof km === 'number' && km > 0 ? ` The car has been driven ${km.toLocaleString('en-GB')} km with the light on.` : ''} If the light is flashing, an active misfire is damaging the catalytic converter: pull over.`,
       fixes: ['See the faults listed below.'],
     });
   }
@@ -181,7 +216,10 @@ function buildAdvice(report, ctx = {}) {
   }
   const mf = misfireAdvice(e.misfires, engineName, ctx);
   if (mf) items.push({ ...mf, kind: 'misfire' });
-  const ready = readinessAdvice(e.monitor, engineName);
+  const cleared = clearedAdvice(e.data, e.monitor, engineName);
+  if (cleared) items.push(cleared);
+  // The cleared-codes note already explains unfinished self-tests.
+  const ready = cleared ? null : readinessAdvice(e.monitor, engineName);
   if (ready) items.push(ready);
   const bat = batteryAdvice(report.voltage, e.rpm > 0);
   if (bat) items.push(bat);

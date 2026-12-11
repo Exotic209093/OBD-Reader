@@ -4,7 +4,7 @@ const path = require('node:path');
 const { Elm } = require('./elm');
 const { scan } = require('./scan');
 const { buildAdvice } = require('./advice');
-const { History, compareReports } = require('./history');
+const { History, compareReports, carOf } = require('./history');
 const { reportText } = require('./reportText');
 
 const HISTORY_DIR = path.join(process.env.APPDATA || path.join(require('node:os').homedir(), '.config'), 'obd-reader', 'history');
@@ -21,13 +21,14 @@ async function main() {
   try {
     await elm.open(portPath);
     const history = new History(HISTORY_DIR);
-    const memory = (vin) => history.carMemory(vin);
-    const report = await scan(elm, (label) => console.error(`.. ${label}`), { search: args.includes('--search'), memory });
+    const memory = (car) => history.carMemory(car);
+    const report = await scan(elm, (label) => console.error(`.. ${label}`), { search: args.includes('--search'), memory, hint: history.lastProtocol() });
     if (report.error) throw new Error(report.error);
     report.advice = buildAdvice(report, history.adviceContext(report));
-    const prev = history.latest(report.vin);
+    const prev = history.latest(carOf(report));
     if (prev) report.comparison = compareReports(prev, report);
     history.save(report);
+    report.carName = history.carName(report);
     console.log(args.includes('--json') ? JSON.stringify(report, null, 2) : reportText(report));
   } finally {
     await elm.close();

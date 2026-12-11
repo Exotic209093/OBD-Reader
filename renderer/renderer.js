@@ -12,8 +12,20 @@ const el = (tag, attrs = {}, ...children) => {
   return node;
 };
 
+// replaceChildren() turns null into the text "null"; this skips empty children.
+const fill = (node, ...kids) => node.replaceChildren(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+
+// Inline SVG from a trusted constant in this file (never from car or user data).
+const svg = (markup) => {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = markup.trim();
+  return tpl.content.firstChild;
+};
+
 let currentReport = null;
-let currentView = 'scan';
+let currentView = 'dash';
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 // ---------- shared ----------
 
@@ -23,6 +35,8 @@ function setStatus(id, text, isError = false) {
 }
 
 const cleanError = (err) => err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
+const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+const when = (iso) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 let portKey = '';
 
@@ -36,8 +50,8 @@ async function loadPorts() {
   const previous = ports.find((p) => p.path === select.value);
   const adapter = ports.find((p) => p.likelyAdapter);
   const options = ports.map((p) => el('option', { value: p.path, ...(p.likelyAdapter ? { 'data-adapter': '' } : {}) }, p.label));
-  if (!adapter) options.unshift(el('option', { value: '' }, 'USB cable not detected - plug it in'));
-  select.replaceChildren(...options);
+  if (!adapter) options.unshift(el('option', { value: '' }, 'USB cable not found. Plug it in'));
+  fill(select, ...options);
   if (adapter && !(previous && previous.likelyAdapter)) select.value = adapter.path;
   else select.value = previous ? previous.path : '';
 }
@@ -53,13 +67,16 @@ function checkPortChoice() {
 
 function showView(name) {
   currentView = name;
-  for (const t of document.querySelectorAll('.tab')) t.classList.toggle('active', t.dataset.view === name);
+  for (const t of document.querySelectorAll('.tab')) {
+    t.classList.toggle('active', t.dataset.view === name);
+    t.setAttribute('aria-selected', String(t.dataset.view === name));
+  }
   for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== `view-${name}`;
   if (name === 'history') renderHistory();
   // Only the Features tab can write to the car; say so in the header.
   const writing = name === 'features';
   const tag = $('mode-tag');
-  tag.textContent = writing ? 'can write to car' : 'read-only scan';
+  tag.textContent = writing ? 'Can write to car' : 'Read-only';
   tag.classList.toggle('write', writing);
   tag.title = writing
     ? 'This tab can change settings in the car, but only after you review the changes and confirm. Every change is backed up first.'
@@ -67,18 +84,423 @@ function showView(name) {
   if (writing) loadPlatforms();
 }
 
+// ---------- the instrument cluster ----------
+
+// Simplified ISO 2575 tell-tale symbols, drawn in currentColor.
+const ICONS = {
+  engine: '<svg viewBox="0 0 40 32" aria-hidden="true"><path fill="currentColor" d="M9 12h4V9h-3V6h13v3h-3v3h6l3 3h2v-3h3v13h-3v-3h-2v3l-4 4H14l-3-3H8v3H5V15h3v-3z"/></svg>',
+  battery: '<svg viewBox="0 0 40 32" aria-hidden="true"><path fill="currentColor" d="M9 8h4V5h4v3h6V5h4v3h4a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2z"/><path class="cut" fill="none" stroke-width="2.4" d="M11.5 16.5h6M14.5 13.5v6M22.5 16.5h6"/></svg>',
+  abs: '<svg viewBox="0 0 40 32" aria-hidden="true"><circle cx="20" cy="16" r="10" fill="none" stroke="currentColor" stroke-width="2.4"/><text x="20" y="19.6" text-anchor="middle" font-family="Bahnschrift, Arial, sans-serif" font-weight="700" font-size="9.5" fill="currentColor">ABS</text><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="3 2.4" d="M7.5 6.5a14 14 0 0 0 0 19M32.5 6.5a14 14 0 0 1 0 19"/></svg>',
+  airbag: '<svg viewBox="0 0 40 32" aria-hidden="true"><circle cx="13" cy="6.5" r="3.6" fill="currentColor"/><path fill="currentColor" d="M10.5 11.5c-2.2 0-3.5 1.6-3.5 3.8V23h8.2l3.3 6.5h4.4l-4-8.8h-5.2v-4.6h4.2l-2.6-4.6z"/><circle cx="27.5" cy="14" r="6.8" fill="currentColor"/></svg>',
+  gearbox: '<svg viewBox="0 0 40 32" aria-hidden="true"><circle cx="20" cy="16" r="11.5" fill="none" stroke="currentColor" stroke-width="4" stroke-dasharray="4.1 4.9"/><circle cx="20" cy="16" r="8.4" fill="none" stroke="currentColor" stroke-width="2.6"/><path fill="currentColor" d="M18.6 9.8h2.8l-.4 7.8h-2zM20 19.2a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2z"/></svg>',
+  coolant: '<svg viewBox="0 0 40 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" d="M18 4v13"/><circle cx="18" cy="19" r="3.8" fill="currentColor"/><path fill="none" stroke="currentColor" stroke-width="2" d="M21 7h5M21 11h5M21 15h4"/><path fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" d="M5 26.5c2.6-1.8 4.6 1.8 7.2 0s4.6 1.8 7.2 0 4.6 1.8 7.2 0 4.6 1.8 7.2 0"/></svg>',
+  ready: '<svg viewBox="0 0 40 32" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" d="M8 8l2.2 2.2L14 6.5M8 16.5l2.2 2.2L14 15M8 25l2.2 2.2L14 23.5"/><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M18 8.5h14M18 17h14M18 25.5h10"/></svg>',
+};
+
+// Lamps left to right. tone: the colour a real cluster uses when it's lit.
+const LAMPS = [
+  { key: 'engine', name: 'Engine', tone: 'amber' },
+  { key: 'battery', name: 'Battery', tone: 'red' },
+  { key: 'coolant', name: 'Coolant', tone: 'red' },
+  { key: 'gearbox', name: 'Gearbox', tone: 'amber' },
+  { key: 'abs', name: 'ABS', tone: 'amber' },
+  { key: 'airbag', name: 'Airbags', tone: 'red' },
+  { key: 'ready', name: 'Self-tests', tone: 'amber' },
+];
+
+function buildLamps() {
+  fill($('lamps'),
+    ...LAMPS.map((l) =>
+      el('div', { class: 'lamp', role: 'listitem', id: `lamp-${l.key}`, 'data-tone': l.tone }, el('span', { class: 'glyph' }, svg(ICONS[l.key])), el('span', { class: 'name' }, l.name), el('span', { class: 'said' }, '')),
+    ),
+  );
+}
+
+const ABS_RE = /ABS|ESP|ESC|EBCM|brake/i;
+const AIRBAG_RE = /airbag|SRS|SDM|RCM/i;
+const GEARBOX_RE = /transmission|gearbox|TCM|^02 /i;
+const COOLANT_CODES = /^P(011[5-9]|0125|0128|0217)/;
+
+const engineCodes = (e) => [...(e.stored || []), ...(e.permanent || [])];
+
+// Which modules of a report belong to a lamp.
+function modulesFor(report, re) {
+  return (report.modules || []).filter((m) => re.test(m.name));
+}
+
+// Module-based lamp: lit if any matching module holds faults, dim if they
+// answered clean, "not read" if none was reachable.
+function moduleLamp(report, re, tone) {
+  if (report.coverage === 'engine') return { state: 'unread', said: 'not read' };
+  const mods = modulesFor(report, re);
+  const answered = mods.filter((m) => m.responded && !m.error);
+  const faults = answered.reduce((n, m) => n + m.faults.length, 0);
+  if (faults) return { state: tone, said: plural(faults, 'fault') };
+  if (answered.length) return { state: 'off', said: 'OK' };
+  return { state: 'unread', said: mods.length ? 'no answer' : 'not read' };
+}
+
+// The lamp states for a report: { key: { state: off|red|amber|half|unread, said } }.
+function lampStates(r) {
+  const e = r.engine;
+  const out = {};
+  const memFaults = e.memory.faults.length;
+  const confirmed = engineCodes(e).length + memFaults;
+  const pending = (e.pending || []).length;
+  if ((e.monitor && e.monitor.mil) || confirmed) out.engine = { state: 'amber', said: e.monitor && e.monitor.mil ? 'light on' : plural(confirmed, 'fault') };
+  else if (pending) out.engine = { state: 'half', said: 'pending' };
+  else out.engine = { state: 'off', said: 'OK' };
+
+  const v = r.voltage;
+  const running = e.rpm > 0;
+  if (typeof v !== 'number') out.battery = { state: 'unread', said: 'not read' };
+  else if (v < (running ? 13.2 : 12.2)) out.battery = { state: 'red', said: running ? 'not charging' : 'low' };
+  else out.battery = { state: 'off', said: 'OK' };
+
+  const allCodes = [...engineCodes(e), ...(e.pending || [])].map((g) => g.code).concat(e.memory.faults.map((f) => (f.sae || '').split(' ')[0]));
+  if (typeof e.coolantC === 'number' && e.coolantC >= 115) out.coolant = { state: 'red', said: 'too hot' };
+  else if (allCodes.some((c) => COOLANT_CODES.test(c))) out.coolant = { state: 'amber', said: 'sensor fault' };
+  else if (typeof e.coolantC === 'number') out.coolant = { state: 'off', said: 'OK' };
+  else out.coolant = { state: 'unread', said: 'not read' };
+
+  // Gearbox: its own module on CAN cars; on other protocols, gearbox codes
+  // reported over standard OBD (P07xx-P09xx) or a gearbox unit answering.
+  const gearCodes = allCodes.filter((c) => /^P0[789]/.test(c)).length;
+  if (r.coverage === 'engine') {
+    const gearUnit = (r.ecus || []).some((x) => x.role === 'Gearbox');
+    out.gearbox = gearCodes ? { state: 'amber', said: plural(gearCodes, 'fault') } : gearUnit ? { state: 'off', said: 'OK' } : { state: 'unread', said: 'not read' };
+  } else {
+    out.gearbox = moduleLamp(r, GEARBOX_RE, 'amber');
+    if (gearCodes && out.gearbox.state !== 'amber') out.gearbox = { state: 'amber', said: plural(gearCodes, 'fault') };
+  }
+  out.abs = moduleLamp(r, ABS_RE, 'amber');
+  out.airbag = moduleLamp(r, AIRBAG_RE, 'red');
+
+  const ready = e.monitor && e.monitor.readiness;
+  if (!ready || !ready.length) out.ready = { state: 'unread', said: 'not reported' };
+  else {
+    const waiting = ready.filter((m) => !m.complete).length;
+    out.ready = waiting ? { state: 'half', said: `${waiting} not done` } : { state: 'off', said: 'all done' };
+  }
+  return out;
+}
+
+const LAMP_WORDS = { off: 'fine', red: 'warning', amber: 'warning', half: 'pending', unread: 'not read' };
+
+function setLamp(key, { state, said }) {
+  const lamp = $(`lamp-${key}`);
+  lamp.className = `lamp ${state}`;
+  lamp.querySelector('.said').textContent = said;
+  lamp.setAttribute('aria-label', `${lamp.querySelector('.name').textContent}: ${said || LAMP_WORDS[state]}`);
+}
+
+// Bulb check: every lamp lights while the scan runs, like turning the key.
+function bulbCheck(on) {
+  $('lamps').classList.toggle('checking', on);
+  if (on) for (const l of LAMPS) setLamp(l.key, { state: 'off', said: '' });
+}
+
+// Lamps settle left to right into their results (at once with reduced motion).
+let settleTimers = [];
+function settleLamps(states) {
+  settleTimers.forEach(clearTimeout);
+  settleTimers = [];
+  $('lamps').classList.remove('checking');
+  LAMPS.forEach((l, i) => {
+    const apply = () => setLamp(l.key, states[l.key] || { state: 'unread', said: '' });
+    if (reducedMotion.matches) apply();
+    else settleTimers.push(setTimeout(apply, 90 * i));
+  });
+}
+
+// ---------- status strip ----------
+
+function setConn(state, text) {
+  $('conn-pill').className = `pill ${state}`;
+  $('conn-pill').textContent = text;
+}
+
+function facts(list) {
+  return list.filter(Boolean).map((f) => (typeof f === 'string' ? el('li', {}, f) : el('li', { class: f.tone || '' }, f.text)));
+}
+
+function renderStrip(r) {
+  const e = r.engine;
+  $('car-name').textContent = r.carName || (r.make && r.make.name) || 'This car';
+  $('car-rename').hidden = !r.carKey && !r.vin;
+  $('car-rename-form').hidden = true;
+  fill($('car-facts'),
+    ...facts([r.make && r.make.name, r.vin ? `VIN ${r.vin}` : 'No VIN reported', r.protocol && `Protocol ${r.protocol.name}`, r.coverage === 'engine' ? 'Engine and emissions only' : null]),
+  );
+  const stored = new Set(engineCodes(e).map((g) => g.code)).size + e.memory.faults.length;
+  const pending = new Set((e.pending || []).map((g) => g.code)).size;
+  const ready = (e.monitor && e.monitor.readiness) || [];
+  const done = ready.filter((m) => m.complete).length;
+  const mil = e.monitor ? e.monitor.mil : null;
+  fill($('code-facts'),
+    ...facts([
+      mil === null ? 'Engine light not reported' : { text: `Engine light ${mil ? 'on' : 'off'}`, tone: mil ? 'bad' : '' },
+      { text: `Stored codes ${stored}`, tone: stored ? 'warn' : '' },
+      { text: `Pending ${pending}`, tone: pending ? 'warn' : '' },
+      ready.length ? { text: `Self-tests ${done} of ${ready.length} done`, tone: done < ready.length ? 'warn' : '' } : null,
+    ]),
+  );
+  const adapter = r.adapterName ? `${r.adapterName} on ${r.adapter}` : r.adapter;
+  $('conn-line').textContent = adapter;
+  $('foot-adapter').textContent = adapter;
+  $('foot-protocol').textContent = r.protocol ? r.protocol.name : 'Not read';
+  const t = new Date(r.finishedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+  setConn('ok', r.fromHistory ? `Saved scan, ${new Date(r.finishedAt).toLocaleDateString('en-GB')}` : `Scanned ${t}`);
+
+  // Fault count beside "Fault codes" in the sidebar.
+  const total = stored + pending + r.modules.reduce((n, m) => n + m.faults.length, 0);
+  const count = $('nav-faults');
+  count.hidden = !total;
+  count.textContent = String(total);
+  count.classList.toggle('bad', Boolean(r.advice && r.advice.overall === 'stop'));
+}
+
+// ---------- dashboard ----------
+
+const TILE_ICONS = {
+  battery: '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="5.5" width="15" height="11" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 5.5v-2h2v2M12.5 5.5v-2h2v2M5 11h3M6.5 9.5v3M12 11h3" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>',
+  coolant: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M9 2.5v8.2a3 3 0 1 0 2 0V2.5z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M13 5h3M13 8h2.5M2.5 17.5c1.5-1 3 1 4.5 0s3 1 4.5 0 3 1 4.5 0" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  iat: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 7h9a2.5 2.5 0 1 0-2.5-2.5M2.5 11h12.5a2.5 2.5 0 1 1-2.5 2.5M2.5 15h6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>',
+  fuel: '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 17.5v-13a1.5 1.5 0 0 1 1.5-1.5h6a1.5 1.5 0 0 1 1.5 1.5v13M2.5 17.5h11M5.5 6h5v3.5h-5zM12.5 8h1.8a1.2 1.2 0 0 1 1.2 1.2v4.6a1.2 1.2 0 0 0 2.4 0V7l-2.4-2.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"/></svg>',
+};
+
+// What the dashboard shows: the scan's snapshot, overwritten by live readings
+// while live data runs.
+const dash = { values: {}, live: false };
+
+function batteryNote(v, running) {
+  if (running) return v >= 13.2 ? ['Charging', ''] : ['Not charging', 'bad'];
+  if (v >= 12.6) return ['Healthy, resting', ''];
+  if (v >= 12.4) return ['OK, resting', ''];
+  if (v >= 12.2) return ['Low, charge it', 'warn'];
+  return ['Flat or failing', 'bad'];
+}
+
+function coolantNote(c) {
+  if (c < 70) return ['Warming up', ''];
+  if (c <= 105) return ['Normal', ''];
+  if (c < 115) return ['Hot', 'warn'];
+  return ['Overheating', 'bad'];
+}
+
+const FUEL_NOTES = [
+  [/^Closed loop \(sensor/, 'Oxygen sensor fault'],
+  [/^Closed loop/, 'Using oxygen sensor feedback'],
+  [/warming/, 'Not using the oxygen sensors yet'],
+  [/load or decel/, 'Ignoring the oxygen sensors for now'],
+  [/fault/, 'A fault stops the oxygen sensor feedback'],
+  [/^Engine off/, 'Engine not running'],
+];
+
+function tile(key, label, value, unit, note, tone = '', extra = null, textValue = false) {
+  return el(
+    'div',
+    { class: `tile ${tone}` },
+    el('div', { class: 'k' }, svg(TILE_ICONS[key]), label),
+    el('div', { class: 'row' }, el('div', {}, el('div', { class: `v ${textValue ? 'text' : ''}`, title: textValue ? value : '' }, value, unit ? el('small', {}, unit) : null), el('div', { class: 'hint' }, note)), extra),
+  );
+}
+
+// Coolant range bar: 40-120 °C, cold / normal / hot / overheating.
+function coolantRange(c) {
+  const mark = el('span', { class: 'mark' });
+  mark.style.left = `${Math.min(100, Math.max(0, ((c - 40) / 80) * 100))}%`;
+  return el('div', { class: 'range', 'aria-hidden': 'true' }, el('div', { class: 'bar' }, mark), el('div', { class: 'scale' }, el('span', {}, '40'), el('span', {}, '70-105 °C'), el('span', {}, '120')));
+}
+
+function renderTiles() {
+  const v = dash.values;
+  const running = v.rpm > 0;
+  const has = (x) => typeof x === 'number';
+  const out = [];
+  if (has(v.voltage)) {
+    const [note, tone] = batteryNote(v.voltage, running);
+    out.push(tile('battery', 'Battery', v.voltage.toFixed(1), 'V', note, tone));
+  } else out.push(tile('battery', 'Battery', '–', '', 'Not read'));
+  if (has(v.coolant)) {
+    const [note, tone] = coolantNote(v.coolant);
+    out.push(tile('coolant', 'Coolant', String(Math.round(v.coolant)), '°C', note, tone, coolantRange(v.coolant)));
+  } else out.push(tile('coolant', 'Coolant', '–', '', 'Not reported'));
+  if (has(v.iat)) out.push(tile('iat', 'Intake air', String(Math.round(v.iat)), '°C', v.iat > 60 ? 'Hot, heat soak' : has(v.ambient) ? `Outside ${Math.round(v.ambient)} °C` : 'Normal', v.iat > 60 ? 'warn' : ''));
+  else out.push(tile('iat', 'Intake air', '–', '', 'Not reported'));
+  if (v.fuelSystem) {
+    const fs = String(v.fuelSystem);
+    const note = (FUEL_NOTES.find(([re]) => re.test(fs)) || [null, ''])[1];
+    out.push(tile('fuel', 'Fuel system', fs.replace(/ \(.*\)$/, ''), '', note, /fault/.test(fs) ? 'warn' : '', null, true));
+  } else out.push(tile('fuel', 'Fuel system', '–', '', 'Not reported'));
+  fill($('tiles'), ...out);
+}
+
+// ---------- dial gauges ----------
+
+// 240° sweep, open at the bottom: 150° (lower left) clockwise to 30°.
+const DIAL = { cx: 120, cy: 116, r: 96, from: 150, sweep: 240 };
+const polar = (r, deg) => [DIAL.cx + r * Math.cos((deg * Math.PI) / 180), DIAL.cy + r * Math.sin((deg * Math.PI) / 180)];
+const arcPath = (r, a0, a1) => {
+  const [x0, y0] = polar(r, a0);
+  const [x1, y1] = polar(r, a1);
+  return `M${x0.toFixed(2)} ${y0.toFixed(2)}A${r} ${r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+};
+
+const DIALS = [
+  { key: 'rpm', label: 'Engine speed', unit: 'rpm', max: 8000, minor: 500, major: 1000, label1k: true, red: 6500, fmt: (v) => Math.round(v).toLocaleString('en-GB'), idle: (v) => (v > 0 ? null : 'engine off') },
+  { key: 'speed', label: 'Road speed', unit: 'km/h', max: 240, minor: 10, major: 40, fmt: (v) => String(Math.round(v)), idle: (v) => (v > 0 ? null : 'stopped') },
+  { key: 'load', label: 'Engine load', unit: '%', max: 100, minor: 5, major: 25, fmt: (v) => String(Math.round(v)), idle: () => null },
+];
+
+const NS = 'http://www.w3.org/2000/svg';
+const sv = (tag, attrs = {}, text) => {
+  const n = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (text !== undefined) n.textContent = text;
+  return n;
+};
+
+// One dial; returns set(value) to move it.
+function buildDial(d) {
+  const { from, sweep, r } = DIAL;
+  const at = (v) => from + (Math.min(Math.max(v, 0), d.max) / d.max) * sweep;
+  const s = sv('svg', { viewBox: '0 0 240 180', role: 'img', 'aria-label': `${d.label} dial` });
+  s.append(sv('path', { class: 'track', d: arcPath(r, from, from + sweep), 'stroke-width': 10 }));
+  if (d.red) s.append(sv('path', { class: 'zone', d: arcPath(r + 9, at(d.red), from + sweep), stroke: 'var(--red)', 'stroke-width': 3 }));
+  for (let v = 0; v <= d.max; v += d.minor) {
+    const major = v % d.major === 0;
+    const hot = d.red && v >= d.red;
+    const [x0, y0] = polar(r - 12, at(v));
+    const [x1, y1] = polar(r - (major ? 22 : 17), at(v));
+    s.append(sv('line', { class: `tick ${major ? 'major' : ''} ${hot ? 'hot' : ''}`, x1: x0, y1: y0, x2: x1, y2: y1 }));
+    if (major) {
+      const [tx, ty] = polar(r - 34, at(v));
+      s.append(sv('text', { class: `num ${hot ? 'hot' : ''}`, x: tx, y: ty }, d.label1k ? String(v / 1000) : String(v)));
+    }
+  }
+  const arc = sv('path', { class: 'arc', d: arcPath(r, from, from + sweep), 'stroke-width': 10, pathLength: 100, 'stroke-dasharray': '100 100', 'stroke-dashoffset': 100 });
+  s.append(arc);
+  const value = sv('text', { class: 'value', x: DIAL.cx, y: DIAL.cy + 10 }, '–');
+  const unit = sv('text', { class: 'unit', x: DIAL.cx, y: DIAL.cy + 32 }, d.unit);
+  if (d.label1k) s.append(sv('text', { class: 'note', x: DIAL.cx, y: DIAL.cy - 40 }, '×1000'));
+  const note = sv('text', { class: 'note', x: DIAL.cx, y: DIAL.cy + 54 }, '');
+  s.append(value, unit, note);
+  const fig = el('figure', { class: 'dial idle' }, s, el('figcaption', {}, d.label));
+  const set = (v) => {
+    const has = typeof v === 'number';
+    fig.classList.toggle('idle', !has || !(v > 0));
+    arc.setAttribute('stroke-dashoffset', has ? String(100 - (Math.min(Math.max(v, 0), d.max) / d.max) * 100) : '100');
+    if (has && d.red) arc.style.stroke = v >= d.red ? 'var(--red)' : '';
+    value.textContent = has ? d.fmt(v) : '–';
+    note.textContent = has ? d.idle(v) || '' : 'not reported';
+    s.setAttribute('aria-label', `${d.label}: ${has ? `${d.fmt(v)} ${d.unit}` : 'not reported'}`);
+  };
+  return { fig, set };
+}
+
+const dialSets = { dash: {}, live: {} };
+
+function buildDials() {
+  for (const [where, box] of [['dash', 'dials'], ['live', 'live-dials']]) {
+    const figs = DIALS.map((d) => {
+      const { fig, set } = buildDial(d);
+      dialSets[where][d.key] = set;
+      return fig;
+    });
+    fill($(box), ...figs);
+  }
+}
+
+function setDials(where, values) {
+  for (const d of DIALS) dialSets[where][d.key](values[d.key]);
+}
+
+function renderDashTests(r) {
+  const ready = (r.engine.monitor && r.engine.monitor.readiness) || [];
+  fill($('dash-tests'),
+    ...(ready.length
+      ? ready.map((m) => el('li', { class: m.complete ? 'done' : 'waiting' }, m.name, el('span', { class: 'state' }, m.complete ? 'done' : 'not finished')))
+      : [el('li', { class: 'muted' }, 'This car did not report its self-tests.')]),
+  );
+  $('dash-clear').hidden = !clearTargets(r).length;
+  $('dash-freeze').hidden = !r.engine.freezeFrame;
+  $('dash-pdf').hidden = false;
+}
+
+function renderDash(r) {
+  const e = r.engine;
+  dash.values = { ...(e.data || {}), voltage: r.voltage, coolant: e.coolantC ?? (e.data || {}).coolant, rpm: e.rpm ?? (e.data || {}).rpm };
+  renderTiles();
+  setDials('dash', dash.values);
+  const a = r.advice;
+  $('verdict').textContent = a ? a.verdict : 'Scan finished.';
+  $('verdict').className = `verdict ${a ? a.overall : ''}`;
+  $('dash-faults').hidden = !a || !a.items.length;
+  $('dash-faults').textContent = a && a.items.length ? `See what to do (${plural(a.items.length, 'item')})` : '';
+  renderDashTests(r);
+  settleLamps(lampStates(r));
+}
+
+function renderCluster(r) {
+  renderStrip(r);
+  renderDash(r);
+}
+
+// ---------- fault code lookup ----------
+
+async function runLookup(ev) {
+  ev.preventDefault();
+  const box = $('lookup-result');
+  const q = $('lookup').value.trim();
+  if (!q) return (box.hidden = true);
+  const res = await window.obd.lookupCode(q);
+  box.hidden = false;
+  if (!res.valid) {
+    return fill(box, el('p', {}, 'Type a code like P0130, C0035, B1000 or U0100, or a 5-digit VAG number like 16684.'));
+  }
+  const fam = res.family;
+  const famText = fam ? `${fam.group || fam.system}. ${fam.generic ? 'Standard code: means the same on every car.' : 'Set by the car maker: the meaning depends on the make.'}` : null;
+  if (!res.found) {
+    return fill(box, el('div', { class: 'head' }, el('span', { class: 'code' }, res.query)), el('h3', {}, 'Not in this app\'s list yet'), famText ? el('p', { class: 'sub' }, famText) : null);
+  }
+  fill(box,
+    el('div', { class: 'head' }, el('span', { class: 'code' }, res.sae || res.query), el('span', { class: `badge ${res.severity}` }, SEVERITY[res.severity].label)),
+    el('h3', {}, res.title),
+    res.what ? el('p', {}, res.what) : null,
+    res.fixes.length ? el('ul', {}, res.fixes.map((f) => el('li', {}, f))) : null,
+    res.cost ? el('p', { class: 'sub' }, `Rough cost: ${res.cost}`) : null,
+    famText ? el('p', { class: 'sub' }, famText) : null,
+  );
+}
+
+
+// ---------- car names ----------
+
+function openRename(form, input, current) {
+  form.hidden = false;
+  input.value = current || '';
+  input.focus();
+  input.select();
+}
+
+async function saveCarName(car, name) {
+  await window.obd.nameCar(car, name);
+  if (currentReport && (currentReport.carKey || currentReport.vin) === car) {
+    currentReport = await window.obd.historyLoad(currentReport.id);
+    renderCluster(currentReport);
+  }
+  if (currentView === 'history') renderHistory();
+}
+
 // ---------- scan report ----------
 
 const SEVERITY = {
-  stop: { label: 'Stop', icon: '⛔' },
-  caution: { label: 'Fix soon', icon: '⚠️' },
-  info: { label: 'Info', icon: 'ℹ️' },
-  ok: { label: 'All good', icon: '✅' },
+  stop: { label: 'Stop' },
+  caution: { label: 'Fix soon' },
+  info: { label: 'Note' },
+  ok: { label: 'All good' },
 };
-
-function card(label, value, tone = '', extraClass = '') {
-  return el('div', { class: `card ${extraClass}` }, el('div', { class: 'k' }, label), el('div', { class: `v ${tone}` }, value));
-}
 
 function chips(flags) {
   return flags.map((f) => {
@@ -98,37 +520,45 @@ function faultTable(faults, withWhen) {
       'tr',
       {},
       codeCell(f),
-      el('td', {}, f.description || el('span', { class: 'sub' }, `Unknown code (raw ${f.hex})`)),
+      el('td', {}, f.description || el('span', { class: 'sub' }, `Not in this app's list yet (raw ${f.hex})`)),
       el('td', {}, chips(f.flags)),
-      withWhen ? el('td', {}, f.time || '-', f.mileageKm ? el('div', { class: 'sub' }, `${f.mileageKm.toLocaleString()} km`) : null) : null,
+      withWhen ? el('td', {}, f.time || '–', f.mileageKm ? el('div', { class: 'sub' }, `${f.mileageKm.toLocaleString('en-GB')} km`) : null) : null,
     ),
   );
   return el('table', {}, el('thead', {}, head), el('tbody', {}, rows));
 }
 
 function renderAdvice(advice) {
-  const sev = SEVERITY[advice.overall];
-  $('verdict').className = `verdict ${advice.overall}`;
-  $('verdict').replaceChildren(el('span', { class: 'icon' }, sev.icon), el('div', {}, el('strong', {}, advice.verdict), el('div', { class: 'sub' }, `${advice.items.length} item${advice.items.length === 1 ? '' : 's'} below, most important first.`)));
-  $('advice').replaceChildren(
-    ...advice.items.map((a) =>
-      el(
-        'details',
-        { class: `advice-item ${a.severity}`, ...(a.severity !== 'info' ? { open: '' } : {}) },
+  const box = $('advice');
+  if (!advice || !advice.items.length) {
+    return fill(box, el('li', { class: 'advice-none' }, 'Nothing to do. No faults found in what this scan could read.'));
+  }
+  fill(box,
+    ...advice.items.map((a) => {
+      const where = [a.code, a.module].filter(Boolean).join(', ');
+      return el(
+        'li',
+        { class: a.severity },
         el(
-          'summary',
-          {},
-          el('span', { class: `badge ${a.severity}` }, SEVERITY[a.severity].label),
-          el('span', { class: 'title' }, a.title),
-          a.active ? el('span', { class: 'chip now' }, 'happening now') : null,
-          el('span', { class: 'sub' }, [a.code, a.module].filter(Boolean).join(' · ')),
+          'details',
+          a.severity !== 'info' ? { open: '' } : {},
+          el(
+            'summary',
+            {},
+            el('div', { class: 'head' }, el('span', { class: 'title' }, a.title), el('span', { class: `badge ${a.severity}` }, SEVERITY[a.severity].label), a.active ? el('span', { class: 'chip now' }, 'happening now') : null),
+            where ? el('div', { class: 'where' }, where) : null,
+          ),
+          el(
+            'div',
+            { class: 'more' },
+            a.what ? el('p', { class: 'what' }, a.what) : null,
+            a.fixes && a.fixes.length ? el('ul', { class: 'fixes' }, a.fixes.map((f) => el('li', {}, f))) : null,
+            a.cost ? el('p', { class: 'cost' }, `Rough cost: ${a.cost}`) : null,
+            a.kind === 'misfire' ? repairForm() : null,
+          ),
         ),
-        a.what ? el('p', {}, a.what) : null,
-        a.fixes && a.fixes.length ? el('ol', {}, a.fixes.map((f) => el('li', {}, f))) : null,
-        a.cost ? el('p', { class: 'sub' }, `Rough cost: ${a.cost}`) : null,
-        a.kind === 'misfire' ? repairForm() : null,
-      ),
-    ),
+      );
+    }),
   );
 }
 
@@ -136,13 +566,12 @@ function renderAdvice(advice) {
 // the slowly-falling 10-drive average in that light.
 function repairForm() {
   if (!currentReport || !currentReport.id) return null;
-  const note = el('input', { type: 'text', class: 'repair-note', placeholder: 'What was done, e.g. new coils and plugs', maxlength: '200' });
+  const note = el('input', { type: 'text', class: 'repair-note', placeholder: 'What was done, for example new coils and plugs', maxlength: '200', 'aria-label': 'What was repaired' });
   const button = el('button', { class: 'ghost small' }, 'Mark as repaired today');
   button.addEventListener('click', async () => {
     button.disabled = true;
     try {
-      const fromHistory = $('report-title').textContent.startsWith('Saved scan');
-      showReport(await window.obd.markRepaired(currentReport.id, note.value.trim()), fromHistory);
+      showReport(await window.obd.markRepaired(currentReport.id, note.value.trim()), currentReport.fromHistory);
       setStatus('status', 'Repair noted. Scan again after a few drives to check the misfire has gone.');
     } catch (err) {
       setStatus('status', cleanError(err), true);
@@ -153,60 +582,96 @@ function repairForm() {
 }
 
 function renderComparison(c) {
-  const box = $('comparison');
-  if (!c) return box.replaceChildren();
+  $('comparison-sect').hidden = !c;
+  if (!c) return fill($('comparison'), );
   const list = (title, items, tone) =>
-    el('div', { class: `cmp ${tone}` }, el('div', { class: 'k' }, title), items.length ? el('ul', {}, items.map((i) => el('li', {}, `${i.label}`, el('span', { class: 'sub' }, ` · ${i.module}`)))) : el('div', { class: 'sub' }, 'none'));
+    el('div', { class: `cmp ${tone}` }, el('h3', {}, title), items.length ? el('ul', {}, items.map((i) => el('li', {}, i.label, el('span', { class: 'sub' }, `, ${i.module}`)))) : el('p', { class: 'sub' }, 'None'));
   const mf = c.misfires.filter((m) => m.before !== null && m.before !== m.now);
-  box.replaceChildren(
-    el('h2', {}, 'Since last scan ', el('small', {}, new Date(c.previousAt).toLocaleString())),
-    el('div', { class: 'cmp-grid' }, list('New faults', c.added, 'bad'), list('Gone', c.gone, 'ok'), list('Still there', c.still, '')),
+  fill($('comparison'),
+    el('p', { class: 'sub' }, `Compared with the scan of ${when(c.previousAt)}.`),
+    el('div', { class: 'cmp-grid' }, list('New', c.added, 'bad'), list('Gone', c.gone, 'ok'), list('Still there', c.still, '')),
+    mf.length ? el('p', { class: 'sub' }, `Misfire averages: ${mf.map((m) => `cylinder ${m.cylinder} ${m.before} → ${m.now}`).join(', ')}`) : null,
   );
-  if (mf.length) box.append(el('p', { class: 'sub' }, `Misfire averages: ${mf.map((m) => `cyl ${m.cylinder} ${m.before} → ${m.now}`).join(', ')}`));
 }
 
-function renderSummary(r) {
+function renderCoverage(r) {
+  const box = $('coverage');
+  if (r.coverage !== 'engine') return fill(box, );
+  const tool = r.make && r.make.name ? r.make.tool : null;
+  fill(box,
+    el(
+      'div',
+      { class: 'coverage' },
+      el('strong', {}, 'Engine and emissions only on this car'),
+      el('p', {}, `This car talks ${r.protocol.name}, which only lets a standard cable reach the engine and emissions systems${(r.ecus || []).some((x) => x.role === 'Gearbox') ? ' (and here the gearbox)' : ''}. ABS, airbags and the other modules need ${tool || 'a diagnostic tool made for this make'}.`),
+    ),
+  );
+}
+
+const STATUS_WORD = { stored: 'stored', pending: 'pending', permanent: 'permanent' };
+
+function renderEngine(r) {
   const e = r.engine;
-  const engineFaults = e.memory.faults.length;
-  const active = e.memory.faults.filter((f) => f.status & 0x01).length;
-  const moduleFaults = r.modules.reduce((n, m) => n + m.faults.length, 0);
-  const volts = r.voltage;
-  $('summary').replaceChildren(
-    card('Check engine light', e.monitor ? (e.monitor.mil ? 'ON' : 'Off') : '-', e.monitor && e.monitor.mil ? 'bad' : 'ok'),
-    card('Engine faults', `${engineFaults}${active ? ` (${active} active)` : ''}`, engineFaults ? 'warn' : 'ok'),
-    card('Other module faults', String(moduleFaults), moduleFaults ? 'warn' : 'ok'),
-    card('Battery', volts ? `${volts.toFixed(1)} V` : '-', volts && volts < 12.2 ? 'warn' : 'ok'),
-    card('Coolant', e.coolantC !== null ? `${e.coolantC} °C` : '-'),
-    card('Engine', e.rpm ? `${e.rpm} rpm` : 'Not running'),
-    card('Car', r.make && r.make.name ? r.make.name : (r.make ? 'Unknown make (generic OBD only)' : '-')),
-    card('VIN', r.vin || '-', '', 'wide'),
+  const box = $('engine-faults');
+  const parts = [];
+  if (e.memory.faults.length) parts.push(el('div', { class: 'faults-group' }, el('h3', {}, `${e.memory.name} fault memory`), faultTable(e.memory.faults, true)));
+  else if (e.memory.error) parts.push(el('p', { class: 'sub' }, `Could not read the engine's own fault memory (${e.memory.error}).`));
+  const obd = (r.view && r.view.obdCodes) || [];
+  if (obd.length) {
+    parts.push(
+      el(
+        'div',
+        { class: 'faults-group' },
+        el('h3', {}, e.memory.obdOnly ? 'Engine codes (standard OBD-II)' : 'Standard OBD-II codes'),
+        el(
+          'table',
+          {},
+          el('thead', {}, el('tr', {}, el('th', {}, 'Code'), el('th', {}, 'Meaning'), el('th', {}, 'Status'), el('th', {}, 'Reported by'))),
+          el('tbody', {}, obd.map((c) => el('tr', {}, el('td', {}, el('div', { class: 'code' }, c.code)), el('td', {}, c.description || el('span', { class: 'sub' }, c.family || 'Not in this app\'s list yet')), el('td', {}, c.kinds.map((k) => el('span', { class: `chip ${k === 'pending' ? 'pending' : ''}` }, STATUS_WORD[k]))), el('td', { class: 'sub' }, c.unit)))),
+        ),
+      ),
+    );
+  }
+  if (!parts.length) parts.push(el('p', { class: 'none' }, 'No fault codes stored in the engine.'));
+  if (e.freezeFrame) parts.push(freezeFrame(e.freezeFrame));
+  fill(box, ...parts);
+
+  renderEngineData(r);
+  renderMisfires(e);
+  renderReadiness(e.monitor);
+}
+
+function renderEngineData(r) {
+  const rows = (r.view && r.view.dataRows) || [];
+  const box = $('engine-data');
+  if (!rows.length) return fill(box, el('p', { class: 'sub' }, 'This car did not report any values.'));
+  const groups = [...new Set(rows.map((x) => x.group))];
+  fill(box,
+    el('p', { class: 'sub' }, r.engine.rpm > 0 ? 'Values at the moment of the scan, engine running.' : 'Values at the moment of the scan, engine off. Start the engine and use the Live tab to watch them move.'),
+    el(
+      'div',
+      { class: 'data-groups' },
+      groups.map((g) => el('div', {}, el('h3', {}, g), el('dl', { class: 'spec' }, rows.filter((x) => x.group === g).flatMap((x) => [el('dt', {}, x.label), el('dd', {}, x.text)])))),
+    ),
   );
 }
 
-function renderEngine(e) {
-  const generic = [...new Set([...e.stored.map((g) => g.code), ...e.pending.map((g) => `${g.code} (pending)`), ...e.permanent.map((g) => g.code)])];
-  const box = $('engine-faults');
-  box.replaceChildren();
-  if (e.memory.faults.length) box.append(faultTable(e.memory.faults, true));
-  else if (e.memory.error) box.append(el('div', { class: 'none' }, `Could not read the engine fault memory (${e.memory.error}).`));
-  else box.append(el('div', { class: 'none' }, 'No faults stored in the engine.'));
-  if (generic.length) box.append(el('p', { class: 'sub' }, `Generic OBD codes: ${generic.join(', ')}`));
-  if (e.freezeFrame) box.append(freezeFrameTable(e.freezeFrame));
-
+function renderMisfires(e) {
+  if (!e.misfires.length) {
+    return fill($('misfires'), el('p', { class: 'sub' }, currentReport && currentReport.protocol && !/CAN/.test(currentReport.protocol.name) ? 'Misfire counters are only readable on CAN cars. Misfires still show up as engine codes (P0300 to P0312).' : 'This engine does not report misfire counters.'));
+  }
   const max = Math.max(10, ...e.misfires.map((m) => m.recent || 0));
-  $('misfires').replaceChildren(
-    ...(e.misfires.length
-      ? e.misfires.map((m) => {
-          const n = m.recent || 0;
-          const tone = n >= 20 ? 'bad' : n >= 5 ? 'warn' : '';
-          const fill = el('div', { class: `fill ${tone}` });
-          fill.style.width = `${Math.max(2, (n / max) * 100)}%`;
-          const now = m.current === null || m.current === undefined ? '–' : String(m.current);
-          return el('div', { class: 'mf' }, `Cylinder ${m.cylinder}`, el('div', { class: 'track' }, fill), el('span', { class: 'n' }, String(n)), el('span', { class: `n now ${m.current >= 5 ? 'bad' : ''}`, title: 'This drive' }, now));
-        })
-      : [el('span', { class: 'sub' }, 'Misfire counters not available.')]),
+  fill($('misfires'),
+    el('div', { class: 'mf head' }, el('span', {}, 'Cylinder'), el('span', {}, 'Average over the last 10 drives'), el('span', { class: 'n' }, 'Avg'), el('span', { class: 'n' }, 'Now')),
+    ...e.misfires.map((m) => {
+      const n = m.recent || 0;
+      const tone = n >= 20 ? 'bad' : n >= 5 ? 'warn' : '';
+      const bar = el('div', { class: `fill ${tone}` });
+      bar.style.width = `${Math.max(2, (n / max) * 100)}%`;
+      const now = m.current === null || m.current === undefined ? '–' : String(m.current);
+      return el('div', { class: 'mf' }, `Cylinder ${m.cylinder}`, el('div', { class: 'track' }, bar), el('span', { class: 'n' }, String(n)), el('span', { class: `n now ${m.current >= 5 ? 'bad' : ''}`, title: 'This drive' }, now));
+    }),
   );
-  renderReadiness(e.monitor);
 }
 
 const FREEZE_FIELDS = [
@@ -217,55 +682,80 @@ const FREEZE_FIELDS = [
   ['map', 'Manifold pressure', (v) => `${v} kPa`],
   ['coolant', 'Coolant', (v) => `${v} °C`],
   ['iat', 'Intake air', (v) => `${v} °C`],
-  ['stft', 'Short fuel trim', (v) => `${v.toFixed(1)} %`],
-  ['ltft', 'Long fuel trim', (v) => `${v.toFixed(1)} %`],
+  ['stft', 'Short-term fuel trim', (v) => `${v.toFixed(1)} %`],
+  ['ltft', 'Long-term fuel trim', (v) => `${v.toFixed(1)} %`],
 ];
 
-function freezeFrameTable(ff) {
-  const rows = FREEZE_FIELDS.filter(([k]) => ff.values[k] !== undefined).map(([k, label, fmt]) => el('div', { class: 'card' }, el('div', { class: 'k' }, label), el('div', { class: 'v' }, fmt(ff.values[k]))));
-  return el('div', { class: 'freeze' }, el('h3', {}, `Freeze frame `, el('small', {}, `conditions when ${ff.dtc} was stored`)), el('div', { class: 'cards' }, rows));
+function freezeFrame(ff) {
+  const rows = FREEZE_FIELDS.filter(([k]) => ff.values[k] !== undefined).flatMap(([k, label, fmt]) => [el('dt', {}, label), el('dd', {}, fmt(ff.values[k]))]);
+  return el('div', { class: 'freeze' }, el('h3', {}, `Conditions when ${ff.dtc} was stored`), rows.length ? el('dl', { class: 'spec' }, rows) : el('p', { class: 'sub' }, 'The engine kept no values with it.'));
 }
 
 function renderReadiness(monitor) {
   const box = $('readiness');
   if (!monitor || !monitor.readiness || !monitor.readiness.length) {
-    return box.replaceChildren(el('span', { class: 'sub' }, 'Readiness not reported by this car.'));
+    return fill(box, el('p', { class: 'sub' }, 'This car did not report its self-tests.'));
   }
   const waiting = monitor.readiness.filter((r) => !r.complete).length;
-  box.replaceChildren(
-    el('p', { class: waiting ? 'warn' : 'ok' }, waiting ? `${waiting} of ${monitor.readiness.length} self-tests not finished yet. Normal after clearing codes; they finish with driving.` : 'All self-tests finished.'),
-    el('div', { class: 'ready-grid' }, monitor.readiness.map((r) => el('span', { class: `chip ${r.complete ? 'done' : 'pending'}` }, `${r.complete ? '✓' : '…'} ${r.name}`))),
+  fill(box,
+    el('p', { class: waiting ? 'warn' : 'ok' }, waiting ? `${waiting} of ${monitor.readiness.length} not finished yet. Normal for a while after codes are cleared or the battery is disconnected; they finish with driving.` : 'All finished.'),
+    el('ul', {}, monitor.readiness.map((r) => el('li', { class: `chip ${r.complete ? 'done' : 'pending'}` }, `${r.name}: ${r.complete ? 'done' : 'not yet'}`))),
   );
 }
 
-function renderModules(modules, make) {
-  const note = make && !make.verified
-    ? el('p', { class: 'sub' }, `Module list for ${make.name || 'this car'} not yet checked on a real car; "No answer" may just mean a different address. For full coverage use ${make.tool}.`)
-    : null;
-  $('module-list').replaceChildren(
+function renderModules(r) {
+  const box = $('module-list');
+  if (r.coverage === 'engine') {
+    return fill(box, el('p', { class: 'sub' }, `Not read on this car. ${r.protocol.name} only gives a standard cable the engine and emissions systems.`));
+  }
+  const make = r.make;
+  const note = make && !make.verified ? el('p', { class: 'sub' }, `The module list for ${make.name || 'this car'} hasn't been checked on a real car yet, so "No answer" may only mean a different address. For full coverage use ${make.tool}.`) : null;
+  fill(box,
     ...(note ? [note] : []),
-    ...modules.map((m) => {
+    ...r.modules.map((m) => {
       let state;
       if (m.skipped) state = el('span', { class: 'state', title: 'Didn\'t answer in recent scans. Tick "Search every address again" to re-check it.' }, 'Skipped');
       else if (!m.responded) state = el('span', { class: 'state' }, 'No answer');
       else if (m.error) state = el('span', { class: 'state' }, `Could not read (${m.error})`);
       else if (!m.faults.length) state = el('span', { class: 'state ok' }, 'No faults');
-      else state = el('span', { class: 'state bad' }, `${m.faults.length} fault${m.faults.length > 1 ? 's' : ''}`);
-      return el('div', { class: 'module' }, el('div', { class: 'grow' }, el('strong', {}, m.name), m.found ? el('span', { class: 'sub' }, ' · found by search') : null, m.faults.length ? el('div', { class: 'faults' }, faultTable(m.faults, false)) : null), state);
+      else state = el('span', { class: 'state bad' }, plural(m.faults.length, 'fault'));
+      return el('div', { class: 'module' }, el('div', { class: 'grow' }, el('strong', {}, m.name), m.found ? el('span', { class: 'sub' }, ' (found by search)') : null, m.faults.length ? el('div', { class: 'faults' }, faultTable(m.faults, false)) : null), state);
     }),
   );
 }
 
+function renderAbout(r) {
+  const rows = [];
+  const add = (k, v) => v && rows.push(el('dt', {}, k), el('dd', {}, v));
+  add('Car', r.carName);
+  add('Make', r.make && r.make.name ? r.make.name : 'Not known (no VIN)');
+  add('VIN', r.vin || 'Not reported by the car');
+  add('Protocol', r.protocol ? r.protocol.name : null);
+  add('Answered', (r.ecus || []).map((x) => `${x.role} (${x.id})`).join(', '));
+  add('Adapter', r.adapterName ? `${r.adapterName} (${r.adapter})` : r.adapter);
+  const info = r.engine.info || {};
+  add('Engine software', (info.calibrations || []).map((c) => c.text).join(', '));
+  add('Software check numbers', (info.cvns || []).map((c) => c.cvn).join(', '));
+  add('Unit names', (info.ecuNames || []).map((c) => c.text).join(', '));
+  add('Values supported', r.engine.supported ? plural(r.engine.supported.length, 'value') : null);
+  if (r.startedAt && r.finishedAt) add('Scan took', `${Math.round((new Date(r.finishedAt) - new Date(r.startedAt)) / 1000)} seconds`);
+  if (r.search) add('Module search', r.search.remembered ? `Used the ${plural(r.search.found, 'module')} found before` : `Found ${plural(r.search.found, 'extra module')}`);
+  fill($('summary'), ...rows);
+}
+
 function showReport(report, fromHistory = false) {
-  currentReport = report;
-  $('report-title').textContent = `${fromHistory ? 'Saved scan' : 'Scan'} · ${new Date(report.finishedAt).toLocaleString()}${report.vin ? ` · ${report.vin}` : ''}`;
-  if (report.advice) renderAdvice(report.advice);
+  currentReport = { ...report, fromHistory };
+  $('report-title').textContent = `${fromHistory ? 'Saved scan from' : 'Scanned'} ${when(report.finishedAt)}`;
+  renderCluster(report);
+  renderAdvice(report.advice);
   renderComparison(report.comparison);
-  renderSummary(report);
-  renderEngine(report.engine);
-  renderModules(report.modules, report.make);
+  renderCoverage(report);
+  renderEngine(report);
+  renderModules(report);
+  renderAbout(report);
   renderCleared(report.cleared, report.comparison);
-  $('report').hidden = false;
+  for (const part of document.querySelectorAll('.report-part')) part.hidden = false;
+  for (const id of ['no-report-faults', 'no-report-tests', 'no-report-info']) $(id).hidden = true;
   for (const id of ['copy', 'save-txt', 'save-pdf']) $(id).hidden = false;
   $('clear-open').hidden = !clearTargets(report).length;
   $('clear-panel').hidden = true;
@@ -278,10 +768,10 @@ function clearTargets(report) {
   if (!report || !report.engine) return [];
   const e = report.engine;
   const engineCodes = new Set([...e.stored, ...e.pending].map((g) => g.code)).size || e.memory.faults.length;
-  const out = [{ key: 'engine', label: 'Engine', detail: engineCodes ? `${engineCodes} code${engineCodes > 1 ? 's' : ''} + misfire counters` : 'misfire counters' }];
+  const out = [{ key: 'engine', label: 'Engine', detail: engineCodes ? `${plural(engineCodes, 'code')}${e.misfires.length ? ' and misfire counters' : ''}` : e.misfires.length ? 'misfire counters' : 'no codes stored' }];
   for (const m of report.modules) {
     if (m.faults.length && m.protocol && m.tx) {
-      out.push({ key: m.tx, label: m.name, detail: `${m.faults.length} code${m.faults.length > 1 ? 's' : ''}`, target: { name: m.name, tx: m.tx, rx: m.rx, protocol: m.protocol } });
+      out.push({ key: m.tx, label: m.name, detail: plural(m.faults.length, 'code'), target: { name: m.name, tx: m.tx, rx: m.rx, protocol: m.protocol } });
     }
   }
   return out;
@@ -289,8 +779,9 @@ function clearTargets(report) {
 
 function openClearPanel() {
   const items = clearTargets(currentReport);
-  $('clear-list').replaceChildren(...items.map((t) => el('div', { class: 'clear-item' }, el('span', { class: 'grow' }, t.label), el('span', { class: 'sub' }, t.detail))));
+  fill($('clear-list'), ...items.map((t) => el('div', { class: 'clear-item' }, el('span', { class: 'grow' }, t.label), el('span', { class: 'sub' }, t.detail))));
   $('clear-panel').hidden = false;
+  $('clear-run').focus();
 }
 
 async function runClear() {
@@ -306,7 +797,7 @@ async function runClear() {
     if (report.error) return setStatus('status', report.error, true);
     showReport(report);
     const done = report.cleared.results.filter((r) => r.ok).length;
-    setStatus('status', `Cleared ${done} of ${report.cleared.results.length}, then rescanned. Anything still listed below came back or couldn't be cleared.`);
+    setStatus('status', `Codes cleared: ${done} of ${report.cleared.results.length}, then rescanned. Anything still listed came back or couldn't be cleared.`);
   } catch (err) {
     setStatus('status', cleanError(err), true);
   } finally {
@@ -316,17 +807,45 @@ async function runClear() {
 
 function renderCleared(cleared, comparison) {
   const box = $('cleared');
-  if (!cleared) return box.replaceChildren();
+  if (!cleared) return fill(box, );
   const mf = comparison ? comparison.misfires.filter((m) => m.before !== null) : [];
-  box.replaceChildren(
+  fill(box,
     el(
       'div',
       { class: 'cleared' },
-      el('strong', {}, `Codes cleared ${new Date(cleared.at).toLocaleTimeString()}`),
-      ...cleared.results.map((r) => el('div', {}, el('span', { class: r.ok ? 'ok' : 'bad' }, r.ok ? '✓ ' : '✗ '), r.name, r.ok ? '' : ` – ${r.error}`)),
-      mf.length ? el('div', { class: 'sub' }, `Misfire averages before → after: ${mf.map((m) => `cyl ${m.cylinder} ${m.before} → ${m.now ?? '–'}`).join(', ')}`) : null,
+      el('strong', {}, `Codes cleared at ${new Date(cleared.at).toLocaleTimeString('en-GB')}`),
+      ...cleared.results.map((r) => el('div', {}, el('span', { class: r.ok ? 'ok' : 'bad' }, r.ok ? '✓ ' : '✗ '), r.name, r.ok ? '' : `: ${r.error}`)),
+      mf.length ? el('div', { class: 'sub' }, `Misfire averages before and after: ${mf.map((m) => `cylinder ${m.cylinder} ${m.before} → ${m.now ?? '–'}`).join(', ')}`) : null,
     ),
   );
+}
+
+// A failed scan puts the last result back, or says nothing was read.
+function scanFailed() {
+  bulbCheck(false);
+  if (currentReport) return renderCluster(currentReport);
+  for (const l of LAMPS) setLamp(l.key, { state: 'unread', said: '' });
+  setConn('bad', 'Not connected');
+  $('verdict').textContent = 'Nothing read. See the message above.';
+}
+
+// Adapter log for the Console view, capped so a long live session stays light.
+const LOG_MAX = 5000;
+const logLines = [];
+let logQueued = false;
+function clearLog() {
+  logLines.length = 0;
+  $('log').textContent = '';
+}
+function addLog(line) {
+  logLines.push(line);
+  if (logLines.length > LOG_MAX) logLines.splice(0, logLines.length - LOG_MAX);
+  if (logQueued) return;
+  logQueued = true;
+  requestAnimationFrame(() => {
+    logQueued = false;
+    $('log').textContent = logLines.join('\n');
+  });
 }
 
 async function runScan() {
@@ -334,14 +853,22 @@ async function runScan() {
   if (!port) return setStatus('status', 'Plug in the USB cable first, then press Scan car.', true);
   if (!checkPortChoice()) return;
   $('scan').disabled = true;
-  $('log').textContent = '';
+  clearLog();
+  $('verdict').textContent = 'Checking every warning light…';
+  $('verdict').className = 'verdict';
+  setConn('busy', 'Scanning…');
+  bulbCheck(true);
   setStatus('status', 'Starting…');
   try {
     const report = await window.obd.scan(port, { search: $('search').checked });
-    if (report.error) return setStatus('status', report.error, true);
+    if (report.error) {
+      scanFailed();
+      return setStatus('status', report.error, true);
+    }
     showReport(report);
-    setStatus('status', `Scan finished ${new Date(report.finishedAt).toLocaleTimeString()} and saved to History. Nothing was cleared.`);
+    setStatus('status', `Scan finished at ${new Date(report.finishedAt).toLocaleTimeString('en-GB')} and saved to History. Nothing was changed in the car.`);
   } catch (err) {
+    scanFailed();
     setStatus('status', cleanError(err), true);
   } finally {
     $('scan').disabled = false;
@@ -350,12 +877,13 @@ async function runScan() {
 
 async function exportReport(kind) {
   if (!currentReport) return;
+  const { fromHistory, ...report } = currentReport;
   try {
     if (kind === 'copy') {
-      await window.obd.copyReport(currentReport);
+      await window.obd.copyReport(report);
       setStatus('status', 'Report copied. Paste it into a message or forum post.');
     } else {
-      const file = await window.obd.saveReport(currentReport, kind);
+      const file = await window.obd.saveReport(report, kind);
       if (file) setStatus('status', `Saved ${file}`);
     }
   } catch (err) {
@@ -365,67 +893,98 @@ async function exportReport(kind) {
 
 // ---------- history ----------
 
+// Line colours for charts: data series, not warnings, so not the lamp colours.
+const SERIES = ['#38c6ec', '#46cf73', '#a77bf3', '#f2b33d', '#ff7aa8', '#9aa6b2'];
+
 // Resting battery voltage per saved scan (engine-off scans only), one line per
 // car, oldest on the left, with the healthy 12.4-12.7 V band shaded.
 function renderBatteryTrend(items) {
   const box = $('battery-trend');
   const points = items.filter((h) => typeof h.voltage === 'number' && !h.engineRunning).reverse();
-  if (points.length < 2) return box.replaceChildren(el('div', { class: 'sub' }, 'Needs two or more engine-off scans.'));
-  const canvas = el('canvas', { height: '140' });
+  if (points.length < 2) return fill(box, el('p', { class: 'sub' }, 'Needs two or more scans with the engine off.'));
+  const canvas = el('canvas', { height: '160', role: 'img', 'aria-label': 'Battery voltage over time' });
+  const cars = [...new Set(points.map((p) => p.car))];
   const latest = points.at(-1);
-  box.replaceChildren(canvas, el('div', { class: 'sub' }, `Latest ${latest.voltage.toFixed(1)} V on ${new Date(latest.at).toLocaleDateString('en-GB')} · ${points.length} scans`));
-  const w = (canvas.width = Math.max(300, box.clientWidth - 28) * devicePixelRatio);
-  const h = (canvas.height = 140 * devicePixelRatio);
+  fill(box,
+    canvas,
+    el('div', { class: 'legend' }, cars.map((c, i) => {
+      const s = el('span', {}, (points.find((p) => p.car === c) || {}).carName || 'Car');
+      s.style.setProperty('--c', SERIES[i % SERIES.length]);
+      return s;
+    })),
+    el('p', { class: 'sub' }, `Latest ${latest.voltage.toFixed(1)} V on ${new Date(latest.at).toLocaleDateString('en-GB')}, ${plural(points.length, 'scan')}.`),
+  );
+  const dpr = devicePixelRatio;
+  const w = (canvas.width = Math.max(300, box.clientWidth) * dpr);
+  const h = (canvas.height = 160 * dpr);
   const ctx = canvas.getContext('2d');
   const lo = Math.min(11.5, ...points.map((p) => p.voltage)) - 0.1;
   const hi = Math.max(13, ...points.map((p) => p.voltage)) + 0.1;
   const y = (v) => h - ((v - lo) / (hi - lo)) * h;
   const t0 = new Date(points[0].at).getTime();
   const span = Math.max(1, new Date(latest.at).getTime() - t0);
-  const pad = 8 * devicePixelRatio;
-  const x = (p) => pad + ((new Date(p.at).getTime() - t0) / span) * (w - 2 * pad);
-  ctx.fillStyle = 'rgba(60, 207, 142, 0.12)';
-  ctx.fillRect(0, y(12.7), w, y(12.4) - y(12.7));
-  ctx.fillStyle = '#8a93a6';
-  ctx.font = `${11 * devicePixelRatio}px sans-serif`;
-  for (const v of [12, 12.5, 13]) ctx.fillText(`${v} V`, 2, y(v) - 2);
-  for (const vin of new Set(points.map((p) => p.vin))) {
-    const line = points.filter((p) => p.vin === vin);
-    ctx.strokeStyle = '#4f8cff';
-    ctx.lineWidth = 2 * devicePixelRatio;
+  const pad = 40 * dpr;
+  const x = (p) => pad + ((new Date(p.at).getTime() - t0) / span) * (w - pad - 10 * dpr);
+  ctx.fillStyle = cssVar('--green-wash');
+  ctx.fillRect(pad, y(12.7), w - pad, y(12.4) - y(12.7));
+  ctx.fillStyle = cssVar('--ink-2');
+  ctx.font = `${12 * dpr}px Bahnschrift, sans-serif`;
+  for (const v of [12, 12.5, 13]) ctx.fillText(`${v} V`, 0, y(v) + 4 * dpr);
+  cars.forEach((car, i) => {
+    const line = points.filter((p) => p.car === car);
+    const colour = SERIES[i % SERIES.length];
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = 2 * dpr;
     ctx.beginPath();
-    line.forEach((p, i) => (i ? ctx.lineTo(x(p), y(p.voltage)) : ctx.moveTo(x(p), y(p.voltage))));
+    line.forEach((p, j) => (j ? ctx.lineTo(x(p), y(p.voltage)) : ctx.moveTo(x(p), y(p.voltage))));
     ctx.stroke();
     for (const p of line) {
-      ctx.fillStyle = p.voltage < 12.2 ? '#f0b429' : '#4f8cff';
+      ctx.fillStyle = p.voltage < 12.2 ? cssVar('--lamp-red') : colour;
       ctx.beginPath();
-      ctx.arc(x(p), y(p.voltage), 3.5 * devicePixelRatio, 0, Math.PI * 2);
+      ctx.arc(x(p), y(p.voltage), 3.5 * dpr, 0, Math.PI * 2);
       ctx.fill();
     }
-  }
+  });
 }
 
-async function renderHistory() {
-  const items = await window.obd.historyList();
-  renderBatteryTrend(items);
-  const box = $('history-list');
-  if (!items.length) return box.replaceChildren(el('div', { class: 'none muted' }, 'No saved scans yet. Every scan is saved here automatically.'));
-  box.replaceChildren(
+function carBlock(car, scans) {
+  const first = scans[0];
+  const title = el('h2', {}, first.carName);
+  const rename = el('button', { class: 'link' }, first.named ? 'Rename' : 'Name this car');
+  const input = el('input', { type: 'text', maxlength: '60', placeholder: 'For example: 2001 Boxster S', 'aria-label': 'Car name' });
+  const form = el('form', { class: 'rename', hidden: '' }, input, el('button', { type: 'submit', class: 'small primary' }, 'Save name'), el('button', { type: 'button', class: 'ghost small' }, 'Cancel'));
+  rename.addEventListener('click', () => openRename(form, input, first.named ? first.carName : ''));
+  form.querySelector('button[type=button]').addEventListener('click', () => (form.hidden = true));
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    try {
+      await saveCarName(car, input.value);
+    } catch (err) {
+      setStatus('status', cleanError(err), true);
+    }
+  });
+  const facts = [first.make || 'Make not known', first.protocol, first.coverage === 'engine' ? 'Engine and emissions only' : null, plural(scans.length, 'saved scan')].filter(Boolean);
+  return el(
+    'section',
+    { class: 'car-block' },
+    el('header', {}, title, car ? rename : null),
+    form,
+    el('p', { class: 'facts' }, `${facts.join('. ')}.`),
     el(
       'table',
       {},
-      el('thead', {}, el('tr', {}, el('th', {}, 'Date'), el('th', {}, 'Result'), el('th', {}, 'Faults'), el('th', {}, 'VIN'), el('th', {}, ''))),
+      el('thead', {}, el('tr', {}, el('th', {}, 'Scanned'), el('th', {}, 'Result'), el('th', {}, 'Faults'), el('th', {}, 'Battery'), el('th', {}, ''))),
       el(
         'tbody',
         {},
-        items.map((h) => {
+        scans.map((h) => {
           const sev = SEVERITY[h.overall] || SEVERITY.info;
           const open = el('button', { class: 'ghost small' }, 'Open');
           const del = el('button', { class: 'ghost small danger' }, 'Delete');
           open.addEventListener('click', async () => {
             showReport(await window.obd.historyLoad(h.id), true);
-            setStatus('status', 'Showing a saved scan.');
-            showView('scan');
+            setStatus('status', 'Showing a saved scan. Press Scan car for a new one.');
+            showView('dash');
           });
           del.addEventListener('click', async () => {
             if (!confirm('Delete this saved scan?')) return;
@@ -435,10 +994,10 @@ async function renderHistory() {
           return el(
             'tr',
             {},
-            el('td', {}, new Date(h.at).toLocaleString()),
-            el('td', {}, el('span', { class: `badge ${h.overall || 'info'}` }, sev.label)),
+            el('td', {}, when(h.at)),
+            el('td', {}, el('span', { class: `result-mark ${h.overall || ''}` }, sev.label)),
             el('td', {}, String(h.faults)),
-            el('td', { class: 'sub' }, h.vin || '-'),
+            el('td', { class: 'sub' }, typeof h.voltage === 'number' ? `${h.voltage.toFixed(1)} V${h.engineRunning ? ', running' : ''}` : '–'),
             el('td', { class: 'row-actions' }, open, del),
           );
         }),
@@ -447,42 +1006,65 @@ async function renderHistory() {
   );
 }
 
+async function renderHistory() {
+  const items = await window.obd.historyList();
+  renderBatteryTrend(items);
+  const box = $('history-list');
+  if (!items.length) {
+    return fill(box, el('div', { class: 'empty' }, el('h2', {}, 'No saved scans yet'), el('p', {}, 'Every scan is saved here automatically, grouped by car. Go to Scan and press Scan car.')));
+  }
+  const cars = new Map();
+  for (const h of items) {
+    const key = h.car || `scan-${h.id}`;
+    if (!cars.has(key)) cars.set(key, []);
+    cars.get(key).push(h);
+  }
+  fill(box, ...[...cars].map(([key, scans]) => carBlock(scans[0].car ? key : null, scans)));
+}
+
 // ---------- live ----------
 
 const GAUGES = [
-  { key: 'rpm', label: 'RPM', fmt: (v) => Math.round(v).toLocaleString() },
-  { key: 'speed', label: 'Speed', unit: 'km/h', fmt: (v) => Math.round(v) },
+  { key: 'rpm', label: 'Engine speed', unit: 'rpm', fmt: (v) => Math.round(v).toLocaleString('en-GB') },
+  { key: 'speed', label: 'Road speed', unit: 'km/h', fmt: (v) => Math.round(v) },
   { key: 'boost', label: 'Boost', unit: 'bar', fmt: (v) => v.toFixed(2) },
   { key: 'throttle', label: 'Throttle', unit: '%', fmt: (v) => Math.round(v) },
   { key: 'load', label: 'Engine load', unit: '%', fmt: (v) => Math.round(v) },
   { key: 'coolant', label: 'Coolant', unit: '°C', fmt: (v) => Math.round(v), warn: (v) => v > 110 },
+  { key: 'oilTemp', label: 'Oil', unit: '°C', fmt: (v) => Math.round(v), warn: (v) => v > 130 },
   { key: 'iat', label: 'Intake air', unit: '°C', fmt: (v) => Math.round(v), warn: (v) => v > 60 },
   { key: 'voltage', label: 'Battery', unit: 'V', fmt: (v) => v.toFixed(1), warn: (v) => v < 13.2 },
   { key: 'timing', label: 'Ignition timing', unit: '°', fmt: (v) => v.toFixed(1) },
-  { key: 'stft', label: 'Short fuel trim', unit: '%', fmt: (v) => v.toFixed(1), warn: (v) => Math.abs(v) > 10 },
-  { key: 'ltft', label: 'Long fuel trim', unit: '%', fmt: (v) => v.toFixed(1), warn: (v) => Math.abs(v) > 10 },
+  { key: 'stft', label: 'Short trim, bank 1', unit: '%', fmt: (v) => v.toFixed(1), warn: (v) => Math.abs(v) > 10 },
+  { key: 'ltft', label: 'Long trim, bank 1', unit: '%', fmt: (v) => v.toFixed(1), warn: (v) => Math.abs(v) > 10 },
+  { key: 'stft2', label: 'Short trim, bank 2', unit: '%', fmt: (v) => v.toFixed(1), warn: (v) => Math.abs(v) > 10 },
+  { key: 'ltft2', label: 'Long trim, bank 2', unit: '%', fmt: (v) => v.toFixed(1), warn: (v) => Math.abs(v) > 10 },
   { key: 'maf', label: 'Air flow', unit: 'g/s', fmt: (v) => v.toFixed(1) },
 ];
+
+// Oxygen sensor names by PID for the usual (PID 13) layout; live:info says
+// when a car uses the other one.
+const O2_13 = { o2_14: 'Bank 1 sensor 1', o2_15: 'Bank 1 sensor 2', o2_16: 'Bank 1 sensor 3', o2_17: 'Bank 1 sensor 4', o2_18: 'Bank 2 sensor 1', o2_19: 'Bank 2 sensor 2', o2_1A: 'Bank 2 sensor 3', o2_1B: 'Bank 2 sensor 4' };
+const O2_1D = { o2_14: 'Bank 1 sensor 1', o2_15: 'Bank 1 sensor 2', o2_16: 'Bank 2 sensor 1', o2_17: 'Bank 2 sensor 2', o2_18: 'Bank 3 sensor 1', o2_19: 'Bank 3 sensor 2', o2_1A: 'Bank 4 sensor 1', o2_1B: 'Bank 4 sensor 2' };
 
 // samples: every reading of the current/last session, for Save CSV (about 2
 // hours at the usual rate before the oldest are dropped).
 const MAX_SAMPLES = 20000;
-const liveState = { running: false, series: { rpm: [], boost: [] }, peaks: {}, lastMisfires: {}, samples: [] };
+const liveState = { running: false, series: { rpm: [], boost: [] }, o2: {}, o2Names: O2_13, peaks: {}, lastMisfires: {}, samples: [], sawMisfires: false };
 
 function buildGauges() {
-  $('gauges').replaceChildren(
-    ...GAUGES.map((g) =>
-      el('div', { class: 'gauge', id: `g-${g.key}` }, el('div', { class: 'k' }, g.label), el('div', { class: 'v' }, '–', g.unit ? el('span', { class: 'unit' }, g.unit) : null), el('div', { class: 'peak sub' }, '')),
-    ),
+  fill($('gauges'),
+    ...GAUGES.map((g) => el('div', { class: 'gauge', id: `g-${g.key}`, hidden: '' }, el('div', { class: 'k' }, g.label), el('div', { class: 'v' }, '–', g.unit ? el('span', { class: 'unit' }, g.unit) : null), el('div', { class: 'peak' }, ''))),
   );
 }
 
-function drawChart(canvas, points, { min = 0, max, color }) {
-  const w = (canvas.width = canvas.clientWidth * devicePixelRatio);
-  const h = (canvas.height = 120 * devicePixelRatio);
+function drawChart(canvas, lines, { min = 0, max, window: span = 60000, guides = [] }) {
+  const dpr = devicePixelRatio;
+  const w = (canvas.width = canvas.clientWidth * dpr);
+  const h = (canvas.height = canvas.clientHeight * dpr);
   const ctx = canvas.getContext('2d');
   ctx.clearRect(0, 0, w, h);
-  ctx.strokeStyle = '#262b36';
+  ctx.strokeStyle = cssVar('--rule-soft');
   ctx.lineWidth = 1;
   for (let i = 1; i < 4; i++) {
     ctx.beginPath();
@@ -490,34 +1072,90 @@ function drawChart(canvas, points, { min = 0, max, color }) {
     ctx.lineTo(w, (h * i) / 4);
     ctx.stroke();
   }
-  if (points.length < 2) return;
+  const all = lines.flatMap((l) => l.points);
+  const top = Math.max(max, ...all.map((p) => p.v));
+  const y = (v) => h - ((v - min) / (top - min)) * h;
+  ctx.fillStyle = cssVar('--ink-2');
+  ctx.font = `${11 * dpr}px Bahnschrift, sans-serif`;
+  for (const g of guides) {
+    ctx.setLineDash([4 * dpr, 4 * dpr]);
+    ctx.strokeStyle = cssVar('--rule');
+    ctx.beginPath();
+    ctx.moveTo(0, y(g));
+    ctx.lineTo(w, y(g));
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillText(`${g}`, 2 * dpr, y(g) - 3 * dpr);
+  }
   const now = Date.now();
-  const top = Math.max(max, ...points.map((p) => p.v));
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 2 * devicePixelRatio;
-  ctx.beginPath();
-  points.forEach((p, i) => {
-    const x = w - ((now - p.t) / 60000) * w;
-    const y = h - ((p.v - min) / (top - min)) * h;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  });
-  ctx.stroke();
+  // Until a full window has been recorded, stretch what there is across the width.
+  const oldest = Math.min(...all.map((p) => p.t), now);
+  span = Math.min(span, Math.max(10000, now - oldest));
+  for (const { points, colour } of lines) {
+    if (points.length < 2) continue;
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = 2 * dpr;
+    ctx.beginPath();
+    points.forEach((p, i) => {
+      const x = w - ((now - p.t) / span) * w;
+      if (i === 0) ctx.moveTo(x, y(p.v));
+      else ctx.lineTo(x, y(p.v));
+    });
+    ctx.stroke();
+  }
+}
+
+// Dashboard graph: four signals on one time axis, each scaled to its own
+// range (engine speed 0-8000 rpm, load and throttle 0-100 %, oxygen sensor 0-1 V).
+const DASH_LINES = [
+  { key: 'rpm', label: 'Engine speed', max: 8000, fmt: (v) => `${Math.round(v).toLocaleString('en-GB')} rpm` },
+  { key: 'load', label: 'Engine load', max: 100, fmt: (v) => `${Math.round(v)} %` },
+  { key: 'o2_14', label: 'Oxygen sensor', max: 1, fmt: (v) => `${v.toFixed(2)} V` },
+  { key: 'throttle', label: 'Throttle', max: 100, fmt: (v) => `${Math.round(v)} %` },
+];
+
+function updateDashLive(t, values) {
+  Object.assign(dash.values, values);
+  renderTiles();
+  setDials('dash', dash.values);
+  setDials('live', values);
+  dash.series = dash.series || {};
+  for (const l of DASH_LINES) {
+    if (typeof values[l.key] !== 'number') continue;
+    const s = (dash.series[l.key] = dash.series[l.key] || []);
+    s.push({ t, v: (values[l.key] / l.max) * 100 });
+    while (s.length && t - s[0].t > 60000) s.shift();
+  }
+  if (currentView !== 'dash') return;
+  const shown = DASH_LINES.map((l, i) => ({ ...l, colour: SERIES[i] })).filter((l) => dash.series[l.key] && dash.series[l.key].length);
+  $('dash-graph-empty').hidden = true;
+  $('dash-graph').hidden = false;
+  drawChart($('dash-graph'), shown.map((l) => ({ points: dash.series[l.key], colour: l.colour })), { min: 0, max: 100 });
+  fill($('dash-legend'),
+    ...shown.map((l) => {
+      const v = dash.values[l.key];
+      const sp = el('span', {}, `${l.label}${typeof v === 'number' ? ` ${l.fmt(v)}` : ''}`);
+      sp.style.setProperty('--c', l.colour);
+      return sp;
+    }),
+  );
 }
 
 function onLiveData({ t, values, misfires }) {
+  updateDashLive(t, values);
   liveState.samples.push({ t, values, misfires });
   if (liveState.samples.length > MAX_SAMPLES) liveState.samples.shift();
-  setStatus('live-status', `Live · updated ${new Date(t).toLocaleTimeString()} · ${liveState.samples.length} readings recorded`);
+  setStatus('live-status', `Updated ${new Date(t).toLocaleTimeString('en-GB')}. ${plural(liveState.samples.length, 'reading')} recorded.`);
   for (const g of GAUGES) {
     const v = values[g.key];
     if (v === undefined) continue;
     const box = $(`g-${g.key}`);
+    box.hidden = false;
     box.querySelector('.v').firstChild.textContent = g.fmt(v);
     box.classList.toggle('warn', Boolean(g.warn && g.warn(v)));
     const peak = liveState.peaks[g.key];
     if (peak === undefined || v > peak) liveState.peaks[g.key] = v;
-    box.querySelector('.peak').textContent = `max ${g.fmt(liveState.peaks[g.key])}`;
+    box.querySelector('.peak').textContent = `Highest ${g.fmt(liveState.peaks[g.key])}`;
   }
   for (const key of ['rpm', 'boost']) {
     if (values[key] === undefined) continue;
@@ -525,11 +1163,34 @@ function onLiveData({ t, values, misfires }) {
     s.push({ t, v: values[key] });
     while (s.length && t - s[0].t > 60000) s.shift();
   }
-  drawChart($('chart-rpm'), liveState.series.rpm, { max: 4000, color: '#4f8cff' });
-  drawChart($('chart-boost'), liveState.series.boost, { min: -1, max: 1.5, color: '#3ccf8e' });
+  $('chart-boost-wrap').hidden = !liveState.series.boost.length;
+  drawChart($('chart-rpm'), [{ points: liveState.series.rpm, colour: SERIES[0] }], { max: 4000 });
+  if (liveState.series.boost.length) drawChart($('chart-boost'), [{ points: liveState.series.boost, colour: SERIES[1] }], { min: -1, max: 1.5, guides: [0] });
+
+  // Oxygen sensors (narrowband volts): the main thing to watch on an older car.
+  const o2Keys = Object.keys(values).filter((k) => /^o2_/.test(k)).sort();
+  if (o2Keys.length) {
+    for (const k of o2Keys) {
+      const s = (liveState.o2[k] = liveState.o2[k] || []);
+      s.push({ t, v: values[k] });
+      while (s.length && t - s[0].t > 20000) s.shift();
+    }
+    const keys = Object.keys(liveState.o2).sort();
+    $('chart-o2-wrap').hidden = false;
+    drawChart($('chart-o2'), keys.map((k, i) => ({ points: liveState.o2[k], colour: SERIES[i % SERIES.length] })), { min: 0, max: 1, window: 20000, guides: [0.1, 0.45, 0.9] });
+    fill($('o2-legend'),
+      ...keys.map((k, i) => {
+        const last = liveState.o2[k].at(-1);
+        const s = el('span', {}, `${liveState.o2Names[k] || k}: ${last ? last.v.toFixed(2) : '–'} V`);
+        s.style.setProperty('--c', SERIES[i % SERIES.length]);
+        return s;
+      }),
+    );
+  }
 
   if (misfires && misfires.length) {
-    $('live-misfires').replaceChildren(
+    liveState.sawMisfires = true;
+    fill($('live-misfires'),
       ...misfires.map((m) => {
         const prev = liveState.lastMisfires[m.cylinder];
         const rising = prev !== undefined && m.current > prev;
@@ -538,6 +1199,13 @@ function onLiveData({ t, values, misfires }) {
       }),
     );
   }
+}
+
+function onLiveInfo(info) {
+  liveState.o2Names = info.o2Layout === '1D' ? O2_1D : O2_13;
+  const slow = !/CAN/.test(info.name);
+  $('live-meta').textContent = `Connected over ${info.name}.${slow ? ' This protocol sends one value at a time, so readings update about once a second.' : ''}`;
+  $('live-misfire-sect').hidden = slow;
 }
 
 async function toggleLive() {
@@ -550,31 +1218,45 @@ async function toggleLive() {
   if (!port) return setStatus('live-status', 'Plug in the USB cable first, then press Start.', true);
   if (!checkPortChoice()) return setStatus('live-status', $('status').textContent, true);
   liveState.series = { rpm: [], boost: [] };
+  liveState.o2 = {};
   liveState.peaks = {};
   liveState.lastMisfires = {};
   liveState.samples = [];
   $('live-csv').hidden = true;
+  $('chart-o2-wrap').hidden = true;
   buildGauges();
+  dash.series = {};
   setStatus('live-status', 'Connecting…');
+  setConn('busy', 'Connecting…');
   try {
     await window.obd.liveStart(port);
     liveState.running = true;
     $('live-toggle').textContent = 'Stop';
+    $('dash-live').textContent = 'Stop live data';
+    setConn('ok', 'Live');
     $('scan').disabled = true;
   } catch (err) {
     setStatus('live-status', cleanError(err), true);
+    setConn('bad', 'Not connected');
   }
 }
 
 window.obd.onLiveData(onLiveData);
-window.obd.onLiveError((msg) => setStatus('live-status', msg, true));
+window.obd.onLiveInfo(onLiveInfo);
+window.obd.onLiveError((msg) => {
+  setStatus('live-status', msg, true);
+  if (currentView === 'dash') setStatus('status', msg, true);
+});
 window.obd.onLiveStopped(() => {
   liveState.running = false;
   $('live-toggle').textContent = 'Start';
   $('live-toggle').disabled = false;
+  $('dash-live').textContent = 'Start live data';
+  if (currentReport) renderStrip(currentReport);
+  else setConn('', 'Not connected');
   $('scan').disabled = false;
   $('live-csv').hidden = !liveState.samples.length;
-  if (!$('live-status').classList.contains('error')) setStatus('live-status', liveState.samples.length ? `Stopped. ${liveState.samples.length} readings recorded; Save CSV to keep them.` : 'Stopped.');
+  if (!$('live-status').classList.contains('error')) setStatus('live-status', liveState.samples.length ? `Stopped. ${plural(liveState.samples.length, 'reading')} recorded; Save CSV keeps them.` : 'Stopped.');
 });
 
 async function saveLiveCsv() {
@@ -1061,9 +1743,7 @@ async function restoreBackup(rec) {
 // ---------- wiring ----------
 
 window.obd.onProgress((label) => setStatus(currentView === 'features' ? 'coding-status' : 'status', `${label}…`));
-window.obd.onLog((line) => {
-  $('log').textContent += `${line}\n`;
-});
+window.obd.onLog(addLog);
 for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => showView(t.dataset.view));
 $('refresh').addEventListener('click', () => {
   portKey = '';
@@ -1088,10 +1768,54 @@ $('save-pdf').addEventListener('click', () => exportReport('pdf'));
 $('clear-open').addEventListener('click', openClearPanel);
 $('clear-cancel').addEventListener('click', () => ($('clear-panel').hidden = true));
 $('clear-run').addEventListener('click', runClear);
+$('lookup-form').addEventListener('submit', runLookup);
+$('lookup').addEventListener('input', () => {
+  if (!$('lookup').value.trim()) $('lookup-result').hidden = true;
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape') $('lookup-result').hidden = true;
+});
+document.addEventListener('click', (ev) => {
+  if (!$('lookup-form').contains(ev.target)) $('lookup-result').hidden = true;
+});
+$('dash-live').addEventListener('click', toggleLive);
+$('dash-faults').addEventListener('click', () => showView('faults'));
+$('dash-clear').addEventListener('click', () => {
+  showView('faults');
+  openClearPanel();
+});
+$('dash-freeze').addEventListener('click', () => {
+  showView('faults');
+  const ff = document.querySelector('.freeze');
+  if (ff) ff.scrollIntoView({ block: 'start', behavior: reducedMotion.matches ? 'auto' : 'smooth' });
+});
+$('dash-pdf').addEventListener('click', () => exportReport('pdf'));
+$('log-copy').addEventListener('click', async () => {
+  await navigator.clipboard.writeText(logLines.join('\n'));
+  setStatus('status', 'Log copied.');
+});
+$('car-rename').addEventListener('click', () => openRename($('car-rename-form'), $('car-rename-input'), currentReport && currentReport.carNamed ? currentReport.carName : ''));
+$('car-rename-cancel').addEventListener('click', () => ($('car-rename-form').hidden = true));
+$('car-rename-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  if (!currentReport) return;
+  try {
+    await saveCarName(currentReport.carKey || currentReport.vin, $('car-rename-input').value);
+    setStatus('status', 'Car name saved.');
+  } catch (err) {
+    setStatus('status', cleanError(err), true);
+  }
+});
 $('live-toggle').addEventListener('click', toggleLive);
 $('live-csv').addEventListener('click', saveLiveCsv);
 $('live-reset').addEventListener('click', () => {
   liveState.peaks = {};
 });
+buildLamps();
+for (const l of LAMPS) setLamp(l.key, { state: 'unread', said: '' });
+buildDials();
+setDials('dash', {});
+setDials('live', {});
+renderTiles();
 buildGauges();
 loadPorts();

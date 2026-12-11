@@ -199,7 +199,11 @@ test('live: samples to CSV', () => {
     { t: Date.UTC(2026, 9, 30, 18), values: { rpm: 2150.25, boost: 0.456 }, misfires: [{ cylinder: 1, current: 0 }, { cylinder: 2, current: 3 }] },
     { t: Date.UTC(2026, 9, 30, 18, 0, 1), values: { rpm: 900 }, misfires: [] },
   ]).split('\r\n');
-  assert.strictEqual(csv[0], 'time,rpm,speed,boost,throttle,load,coolant,iat,voltage,timing,stft,ltft,maf,misfires_cyl1,misfires_cyl2');
-  assert.strictEqual(csv[1], '2026-10-30T18:00:00.000Z,2150.25,,0.46,,,,,,,,,,0,3');
-  assert.strictEqual(csv[2], '2026-10-30T18:00:01.000Z,900,,,,,,,,,,,,,');
+  assert.strictEqual(csv[0], 'time,rpm,speed,boost,throttle,load,coolant,iat,voltage,timing,stft,ltft,maf,stft2,ltft2,oilTemp,ambient,misfires_cyl1,misfires_cyl2');
+  assert.strictEqual(csv[1], '2026-10-30T18:00:00.000Z,2150.25,,0.46,,,,,,,,,,,,,,0,3');
+  assert.strictEqual(csv[2], '2026-10-30T18:00:01.000Z,900,,,,,,,,,,,,,,,,,');
+  // Oxygen sensor columns appear when a sample has them, with three decimals.
+  const o2 = samplesToCsv([{ t: Date.UTC(2026, 9, 30, 18), values: { o2_14: 0.4551 }, misfires: [] }]).split('\r\n');
+  assert.ok(o2[0].endsWith(',ambient,o2_14'));
+  assert.ok(o2[1].endsWith(',0.455'));
 });

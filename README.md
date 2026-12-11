@@ -1,19 +1,20 @@
 # OBD Reader
 
 Read-only fault scanner for ELM327-compatible cables (tested with the USB
-OBDLink/FTDI cable on a 2016 Audi S1). Scans never change anything; codes are
+OBDLink/FTDI cable on a 2016 Audi S1 and an OBDLink EX on a 2001 Porsche Boxster S). Scans never change anything; codes are
 only cleared when you press **Clear codes…** → **Clear all codes** and confirm. It
 never changes diagnostic sessions or requests security access.
 
 > **Use at your own risk.** This is a hobby tool, not a dealer diagnostic system. Scans are
 > read-only, but clearing codes hides faults and resets emissions readiness. Get airbag, ABS and
-> brake faults checked by a professional. Only the 2016 Audi S1 has been tested on a real car.
+> brake faults checked by a professional. Full module scans have only been tested on a 2016 Audi S1.
 
 ## Requirements
 
 - Windows, macOS or Linux with Node.js 20+
 - An ELM327-compatible USB cable (an OBDLink/FTDI cable works best; cheap Bluetooth clones often don't)
-- A car on 11-bit 500k CAN (most 2008+ cars)
+- Any OBD-II/EOBD car (petrol from about 2001 in Europe, 1996 in the US): CAN, K-line (ISO 9141-2,
+  KWP2000) and J1850. Module scans (ABS, airbags and so on) need 11-bit 500k CAN (most 2008+)
 
 ## Install
 
@@ -32,24 +33,36 @@ npm start
 
 The CLI takes the port name your system uses, e.g. `COM7` on Windows or `/dev/ttyUSB0` on Linux.
 
-`npm run demo` replays a recorded scan without the car.
+`npm run demo` replays a scan without the car: pick the 2016 Audi S1 (CAN) or the 2001 Porsche
+Boxster S (K-line) as the cable.
 `npm run scan -- COM7` prints the same report as JSON in the terminal.
 `npm test` runs decoder and full-scan tests against recorded replies.
 
-## Tabs
+## The window
 
-- **Scan** – full read-only scan with a verdict (all good / fix soon / stop),
-  plain-English advice per fault (what it means, what to check, rough UK cost),
-  a "since last scan" comparison, emissions readiness and freeze frame. **Mark as repaired**
-  on a misfire tells the advice to read the slowly falling 10-drive average in that light.
-  Export with Copy text, Save .txt or Save PDF.
-- **Live** – engine running: rpm, speed, boost, throttle, load, temperatures,
-  battery, timing, fuel trims, air flow, 60 s rpm/boost charts and per-cylinder
-  misfire counters for the current drive (cards flash red when one goes up).
-  **Save CSV** after stopping keeps every reading of the session.
-- **History** – every scan is saved automatically to
-  `%APPDATA%/obd-reader/history`; open or delete old scans. Battery voltage trend on top.
-  Repairs you mark are in `repairs.json` in the same folder.
+A dark dashboard (design rules: [docs/design.md](docs/design.md)). The title bar looks up any
+fault code (P/C/B/U or a VAG number); the status strip shows the cable, the car, its protocol,
+the engine light and code counts, and holds **Scan car**. The sidebar has:
+
+- **Dashboard** – battery, coolant, intake air and fuel system tiles, dials for engine speed,
+  road speed and load, the warning lamps (with a bulb check while scanning; "not read" when the
+  car's protocol can't reach a system), the verdict, a live graph and the emissions self-tests.
+- **Live data** – engine running: the dials plus rpm, speed, boost, throttle, load, temperatures,
+  battery, timing, fuel trims for both banks, air flow, the oxygen sensors (a 20 s volts chart:
+  the main health check on older cars), 60 s charts and per-cylinder misfire counters on CAN cars.
+  **Save CSV** after stopping keeps every reading. K-line cars update about once a second.
+- **Fault codes** – verdict, plain-English advice per fault (what it means, what to check, rough
+  UK cost; over 400 codes known, unknown ones named by system), "since last scan", engine codes
+  (stored, pending, permanent), freeze frame, other modules. **Mark as repaired** on a misfire tells
+  the advice to read the slowly falling 10-drive average in that light. Copy text, Save .txt, Save
+  PDF, **Clear codes…**.
+- **Self-tests** – emissions readiness and misfire counters.
+- **Car details** – every engine value the car reports (grouped), calibration IDs and check
+  numbers, ECU names, adapter, protocol.
+- **History** – every scan, grouped by car (cars without a VIN get a stable fingerprint; name
+  them with Rename), battery voltage trend per car. Saved in `%APPDATA%/obd-reader/history`.
+- **Features** – optional coding (writes settings; see `docs/coding.md`).
+- **Console** – the raw adapter log, with Copy log.
 
 Advice text and costs live in `src/codes.js`; the logic is in `src/advice.js`.
 `electron scripts/snapshot.js <dir>` saves demo screenshots and a PDF.
@@ -68,7 +81,13 @@ Advice text and costs live in `src/codes.js`; the logic is in `src/advice.js`.
     Dacia, Fiat, Alfa, Volvo, Land Rover, Jaguar and others: generic OBD plus engine and
     gearbox fault memory, with the right dealer tool suggested for everything else
   - Non-Audi module lists are not yet checked on real cars; the app says so in the report
-- Only 11-bit 500k CAN cars are scanned (most 2008+); other protocols get a clear message
+- Every OBD-II protocol: CAN 11/29-bit at 500k/250k, ISO 9141-2 and KWP2000 (K-line), J1850
+  PWM/VPW. The last protocol that worked is tried first. Non-CAN and 29-bit cars get the engine and
+  emissions only (the report says so); trucks on J1939 get a clear message
+- Engine data snapshot: fuel system, trims, oxygen sensors, temperatures, pressures, distance and
+  time with the engine light on and since codes were cleared, fuel type and level, OBD standard
+- Mode 09: calibration IDs, calibration check numbers, ECU names
+- Adapter identification (OBDLink models answer STDI; others show their ELM327 version)
 - **Module search**: on a car's first scan, after listening to the bus, asks every diagnostic
   id 600-7F7 that the car isn't already using and reads any module that answers, named from
   its own ID where it gives one. Later scans reuse the modules it found and skip listed modules

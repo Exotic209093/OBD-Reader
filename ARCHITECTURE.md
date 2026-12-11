@@ -7,8 +7,8 @@ to the main process through a small preload bridge.
 ```
  renderer/ (sandboxed page)                 src/main.js (Electron main)
  ┌────────────────────────────┐   IPC     ┌──────────────────────────────────────────┐
- │ renderer.js  Scan / Live / │ ────────► │ scan:run  clear:run  live:*  history:*   │
- │ History tabs, charts       │ ◄──────── │ repair:mark  report:*  (native dialogs)  │
+ │ renderer.js  dashboard,    │ ────────► │ scan:run  clear:run  live:*  history:*   │
+ │ views, dials, charts       │ ◄──────── │ repair:mark report:* car:name codes:lookup│
  └────────────────────────────┘ preload.js└───────┬──────────────┬─────────────┬─────┘
                                                   │              │             │
                                   scan.js / clear.js / live.js   │      history.js
@@ -16,7 +16,7 @@ to the main process through a small preload bridge.
                                                   │         advice.js, codes.js,
                                        recorder() allowlist   reportText.js
                                                   │
-                                             elm.js (serial) ──► ELM327 / OBDLink ──► car CAN bus
+                                             elm.js (serial) ──► ELM327 / OBDLink ──► car (CAN, K-line, J1850)
                                              replay.js (demo + tests)
 ```
 
@@ -27,7 +27,8 @@ to the main process through a small preload bridge.
 | Transport | `src/elm.js` | Opens the serial port (tries several baud rates), sends one command at a time, waits for the `>` prompt. `monitor()` listens to bus traffic. |
 | Fake transport | `src/replay.js` | Same interface, answers from recorded replies. Powers `npm run demo` and every test. `ReplayElm.fromTranscript()` replays any saved scan. |
 | Safety wrapper | `recorder()` in `src/scan.js` | Wraps the transport. Every car-bound request is checked against an allowlist of service IDs and logged to the scan's transcript with its timing. `ensure()` skips adapter settings already in effect. |
-| Decoding | `src/decode.js` | Pure functions, no I/O: ISO-TP reassembly, DTCs (SAE, VAG, GMLAN, KWP), readiness, freeze frame, misfire counters, VAG extended data. |
+| Decoding | `src/decode.js` | Pure functions, no I/O: message framing per protocol (`framingFor`: can11, can29, iso, kwp), ISO-TP reassembly, DTCs (SAE, VAG, GMLAN, KWP), readiness, freeze frame, misfire counters, PIDs and supported-PID bitmaps, mode 09 info, VAG extended data. |
+| View data | `src/engineData.js` | Labels, units and groups for engine data (`dataRows`) and the merged OBD code list (`obdCodes`), shared by the app and the text report. |
 | Car knowledge | `src/makes.js`, `src/codes.js` | Per-make profiles picked from the VIN (module addresses, protocols to try, suggested dealer tool) and the fault-code knowledge base. |
 | Sequences | `src/scan.js`, `src/clear.js`, `src/live.js` | What to ask, in what order: full scan, clear all codes, live polling. |
 | Coding | `src/coding.js`, `src/codingCatalog.js`, `src/codingFeatures.js`, `src/codingStore.js`, `src/isotp.js` | Read module settings, plan and write changes (Features tab), backups and restore. |
@@ -36,14 +37,20 @@ to the main process through a small preload bridge.
 
 ## A scan, step by step
 
-1. Reset the adapter, read its voltage, connect (11-bit 500k CAN first, protocol search only as a fallback).
-2. Engine over generic OBD: readiness and check engine light (01 01), VIN (09 02), stored, pending and
-   permanent codes (03, 07, 0A), freeze frame (02), misfire counters (06).
-3. Pick the make profile from the VIN. Read the engine's own fault memory, then each listed module,
-   trying the profile's protocols in order (UDS 19, GMLAN A9, KWP 18).
-4. Extra modules: on a car's first scan, listen to the bus, then ask every free ID from 0x600 to 0x7F7.
+1. Reset the adapter, read its voltage and name (STDI on OBDLink), connect: the protocol of the last
+   scan first, then 11-bit 500k CAN, then the adapter's automatic search (`link()`). `report.protocol`
+   holds the number, name and framing; `report.coverage` is `full` (11-bit CAN) or `engine`.
+2. Engine over generic OBD: supported PIDs, readiness and check engine light (01 01), VIN (09 02),
+   stored, pending and permanent codes (03, 07, 0A), freeze frame (02), the engine data snapshot,
+   mode 09 info, misfire counters (06, CAN only). K-line and J1850 ask one PID per request.
+3. `report.carKey`: the VIN, or a fingerprint of protocol, ECUs, PIDs and calibration IDs for cars
+   without one. Engine-only coverage stops here.
+4. Full coverage: pick the make profile from the VIN. Read the engine's own fault memory, then each
+   listed module, trying the profile's protocols in order (UDS 19, GMLAN A9, KWP 18).
+5. Extra modules: on a car's first scan, listen to the bus, then ask every free ID from 0x600 to 0x7F7.
    Later scans reuse what was found (`History.carMemory`).
-5. Main process adds advice and the comparison with the last scan, then saves it with its transcript.
+6. Main process adds advice and the comparison with the last scan of the same car, saves it with its
+   transcript, and adds view data (`withCarName`: car name, `dataRows`, `obdCodes`).
 
 ## Safety rules
 
@@ -68,7 +75,8 @@ to the main process through a small preload bridge.
 `%APPDATA%/obd-reader/history/` (or the platform's app-data folder):
 
 - `<finish time>.json`: one saved scan, including its raw transcript and step timings.
-- `repairs.json`: repairs the user marked, per VIN.
+- `repairs.json`: repairs the user marked, per car key.
+- `cars.json`: names the user gave cars (by car key).
 
 Demo mode uses `history-demo/` so it never mixes with real scans.
 
