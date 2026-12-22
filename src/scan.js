@@ -29,20 +29,42 @@ async function init(elm) {
   for (const c of ['ATE0', 'ATL0', 'ATH1', 'ATS1', 'ATCAF1']) await elm.send(c);
 }
 
-// Connect and check the car is on 11-bit 500k CAN. Returns an error string or null.
-// Tries 11-bit 500k CAN straight away (most cars) and only falls back to the
-// adapter's slow protocol search when that gets no answer.
-async function connect(elm) {
-  await elm.send('ATSP6');
-  if (d.parseMessages(await elm.send('0100', 5000)).length) return null;
-  await elm.send('ATSP0');
-  const probe = await elm.send('0100', 20000);
-  const protocol = d.parseProtocol(await elm.send('ATDPN'));
-  if (protocol && protocol !== 6) {
-    return `This car talks ${d.PROTOCOLS[protocol] || `protocol ${protocol}`}. Only 11-bit 500k CAN (most cars from 2008 on) is supported so far.`;
+// Car OBD-II protocols (ELM numbers 1-9). 10-12 are J1939 trucks and user CAN.
+const OBD_PROTOCOLS = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+const NO_ANSWER = 'The car did not answer. Turn the ignition on (or start the engine) and try again.';
+
+const answered = (raw, framing) => d.parseMessages(raw, framing).some((m) => m.data[0] === 0x41 && m.data[1] === 0x00);
+
+// Find the car's OBD protocol. Tries the protocol this car used last time
+// (hint) and 11-bit 500k CAN first, as the adapter's own search can take
+// 10-20 seconds on K-line cars. Returns { protocol, probe (the 01 00 reply),
+// auto } or { error }.
+async function link(elm, { hint = null } = {}) {
+  const quick = [...new Set([hint, 6].filter((n) => OBD_PROTOCOLS.includes(n)))];
+  for (const n of quick) {
+    await elm.send(`ATSP${n}`);
+    // K-line and J1850 need a slow wake-up (about 3 s) before the first answer.
+    const raw = await elm.send('0100', n === 6 ? 5000 : 12000);
+    if (answered(raw, d.framingFor(n))) return { protocol: n, probe: raw, auto: false };
   }
-  if (!d.parseMessages(probe).length) return 'The car did not answer. Turn the ignition on and try again.';
-  await elm.send('ATSP6');
+  await elm.send('ATSP0');
+  const probe = await elm.send('0100', 30000);
+  const n = d.parseProtocol(await elm.send('ATDPN'));
+  if (n && !OBD_PROTOCOLS.includes(n)) {
+    return { error: `This vehicle talks ${d.PROTOCOLS[n] || `protocol ${n}`}, which isn't a car OBD-II protocol.` };
+  }
+  if (!n || !answered(probe, d.framingFor(n))) return { error: NO_ANSWER };
+  return { protocol: n, probe, auto: true };
+}
+
+// For car coding, which needs 11-bit 500k CAN. Returns an error string or null.
+async function connect(elm) {
+  const l = await link(elm);
+  if (l.error) return l.error;
+  if (l.protocol !== 6) {
+    return `This car talks ${d.PROTOCOLS[l.protocol]}. This needs 11-bit 500k CAN (most cars from 2008 on).`;
+  }
+  if (l.auto) await elm.send('ATSP6');
   return null;
 }
 
@@ -54,14 +76,14 @@ async function target(elm, { tx, rx }) {
 
 // Request with retries on "busy", on pending-only replies and on transient
 // bus errors. Returns finalReply() or null when nothing answered.
-async function request(elm, req, sid, tries = 3) {
+async function request(elm, req, sid, tries = 3, framing = 'can11') {
   let reply = null;
   for (let i = 0; i < tries; i++) {
     const raw = await elm.send(req, 15000);
-    reply = d.finalReply(raw, sid);
+    reply = d.finalReply(raw, sid, framing);
     if (reply && (reply.ok || reply.nrc !== 0x21)) return reply;
     if (!reply && /NO DATA/.test(raw)) return null;
-    if (!reply && !/CAN ERROR|BUS ERROR|BUS BUSY|BUFFER FULL|STOPPED|RX ERROR/.test(raw)) return null;
+    if (!reply && !/CAN ERROR|BUS ERROR|BUS BUSY|BUFFER FULL|STOPPED|RX ERROR|BUS INIT|DATA ERROR|FB ERROR/.test(raw)) return null;
     await sleep(300);
   }
   return reply;
@@ -180,15 +202,85 @@ async function moduleName(elm, mod) {
 }
 
 // Engine freeze frame (mode 02, frame 0): conditions when a code was stored.
-async function readFreezeFrame(elm) {
-  const dtc = d.parseFreezeFrame(await elm.send('020200'), 0x02);
+async function readFreezeFrame(elm, framing = 'can11', supported = null) {
+  const dtc = d.parseFreezeFrame(await elm.send('020200', 10000), 0x02, framing);
   if (!dtc) return null;
   const values = {};
   for (const pid of FREEZE_PIDS) {
+    if (supported && supported.size && !supported.has(pid)) continue;
     const hex = pid.toString(16).toUpperCase().padStart(2, '0');
-    Object.assign(values, d.parseFreezeFrame(await elm.send(`02${hex}00`), pid) || {});
+    Object.assign(values, d.parseFreezeFrame(await elm.send(`02${hex}00`, 10000), pid, framing) || {});
   }
   return { dtc, values };
+}
+
+const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, '0');
+
+// Mode 01 PIDs read once per scan for the engine data section, when the car
+// lists them as supported. Coolant and rpm are read on their own as before.
+const SNAPSHOT_PIDS = [
+  0x03, 0x04, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f, 0x10, 0x11,
+  0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1f, 0x21,
+  0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2f, 0x30, 0x31, 0x33,
+  0x3c, 0x3d, 0x42, 0x46, 0x4d, 0x4e, 0x51, 0x5c,
+];
+
+// Which mode 01 PIDs the car supports: the 01 00 reply, then 01 20 and 01 40
+// when the previous range says there is more.
+async function readSupported(elm, first, framing) {
+  const supported = d.parseSupported(first, 0x00, framing);
+  for (const base of [0x20, 0x40]) {
+    if (!supported.has(base)) break;
+    for (const pid of d.parseSupported(await elm.send(`01${hex2(base)}`, 10000), base, framing)) supported.add(pid);
+  }
+  return supported;
+}
+
+// Read PIDs: six to a request on CAN (falling back to one at a time if the
+// ECU won't take grouped requests), one at a time on K-line and J1850, where
+// grouped requests aren't allowed.
+async function readPids(elm, pids, framing) {
+  const values = {};
+  const one = async (p) => Object.assign(values, d.parsePids(await elm.send(`01${hex2(p)}`, 10000), framing));
+  if (!d.isCan(framing)) {
+    for (const p of pids) await one(p);
+    return values;
+  }
+  for (let i = 0; i < pids.length; i += 6) {
+    const chunk = pids.slice(i, i + 6);
+    const got = d.parsePids(await elm.send(`01${chunk.map(hex2).join('')}`, 10000), framing);
+    if (Object.keys(got).length) Object.assign(values, got);
+    else for (const p of chunk) await one(p);
+  }
+  return values;
+}
+
+// Mode 09 identification the car supports: calibration ids, verification
+// numbers and the ECU's name.
+async function readVehicleInfo(elm, framing) {
+  const supported = d.parseSupported(await elm.send('0900', 10000), 0x00, framing, 0x09);
+  const info = { calibrations: [], cvns: [], ecuNames: [] };
+  if (supported.has(0x04)) info.calibrations = d.parseInfoText(await elm.send('0904', 15000), 0x04, 16, framing);
+  if (supported.has(0x06)) info.cvns = d.parseCvns(await elm.send('0906', 15000), framing);
+  if (supported.has(0x0a)) info.ecuNames = d.parseInfoText(await elm.send('090A', 15000), 0x0a, 20, framing);
+  return info;
+}
+
+// A car that doesn't report its VIN (common before about 2005) still needs a
+// stable identity for history, repairs and comparisons: a fingerprint of its
+// protocol, OBD units, supported PIDs and calibration ids.
+function carKeyFor(report) {
+  if (report.vin && /^[A-HJ-NPR-Z0-9]{17}$/i.test(report.vin)) return report.vin.toUpperCase();
+  const e = report.engine || {};
+  const parts = [
+    report.protocol && report.protocol.number,
+    ...(report.ecus || []).map((x) => x.id),
+    ...(e.supported || []).map(hex2),
+    ...((e.info && e.info.calibrations) || []).map((c) => c.text),
+  ];
+  let h = 5381;
+  for (const ch of parts.join('|')) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
+  return `car-${h.toString(36)}`;
 }
 
 // Adapter settings that persist until changed, keyed so ensure() can skip
@@ -341,7 +433,8 @@ function recorder(elm, transcript, allowed = READ_SIDS) {
 //   car was never searched; silent: profile module tx ids that never answer }.
 //   With it, a car's first scan searches every address on its own and later
 //   scans read the remembered modules directly and skip the silent ones.
-async function scan(adapter, onProgress = () => {}, { search = false, memory = null } = {}) {
+// options.hint: ELM protocol number this car used last time (tried first).
+async function scan(adapter, onProgress = () => {}, { search = false, memory = null, hint = null } = {}) {
   const report = { startedAt: new Date().toISOString() };
   const transcript = [];
   const timings = [];
@@ -358,44 +451,84 @@ async function scan(adapter, onProgress = () => {}, { search = false, memory = n
   await init(elm);
   report.adapter = (await elm.send('ATI')).trim();
   report.voltage = d.parseVoltage(await elm.send('ATRV'));
+  // OBDLink cables answer ATI as "ELM327 v1.4b" for compatibility; STDI gives
+  // their real name ("OBDLink EX r2.7.1"). Clones answer "?".
+  const stdi = (await elm.send('STDI')).trim();
+  if (stdi && !/\?/.test(stdi)) report.adapterName = stdi;
 
   step('Connecting to car');
-  const error = await connect(elm);
-  if (error) {
-    report.error = error;
+  const l = await link(elm, { hint });
+  if (l.error) {
+    report.error = l.error;
     return report;
   }
-  await elm.send('ATSH7DF');
-  await elm.send('ATCRA7E8');
+  const framing = d.framingFor(l.protocol);
+  const full = l.protocol === 6;
+  report.protocol = { number: l.protocol, name: d.PROTOCOLS[l.protocol], framing };
+  // Full: engine plus every module the make profile lists (11-bit 500k CAN).
+  // Engine: standard OBD-II only, which is all a K-line / J1850 car (and the
+  // rarer CAN variants) lets a generic cable reach.
+  report.coverage = full ? 'full' : 'engine';
+  report.ecus = [...new Set(d.parseMessages(l.probe, framing).filter((m) => m.data[0] === 0x41).map((m) => m.id))].map((id) => ({ id, role: d.ecuRole(id, framing) }));
+  let probe = l.probe;
+  if (full) {
+    await elm.send('ATSH7DF');
+    await elm.send('ATCRA7E8');
+    probe = await elm.send('0100');
+  }
 
   step('Reading engine status');
   const engine = {};
-  engine.monitor = d.parseMonitorStatus(await elm.send('0101'));
-  engine.coolantC = d.parseCoolant(await elm.send('0105'));
-  engine.rpm = d.parseRpm(await elm.send('010C'));
-  report.vin = d.parseVin(await elm.send('0902'));
+  const supported = await readSupported(elm, probe, framing);
+  engine.supported = [...supported].sort((a, b) => a - b);
+  engine.monitor = d.parseMonitorStatus(await elm.send('0101', 10000), framing);
+  engine.coolantC = d.parseCoolant(await elm.send('0105', 10000), framing);
+  engine.rpm = d.parseRpm(await elm.send('010C', 10000), framing);
+  report.vin = d.parseVin(await elm.send('0902', 15000), framing);
   const profile = profileForVin(report.vin);
   report.make = { profile: profile.id, label: profile.label, name: profile.make, tool: profile.tool, verified: profile.verified };
-  engine.stored = d.parseObdDtcs(await elm.send('03'), 0x03);
-  engine.pending = d.parseObdDtcs(await elm.send('07'), 0x07);
-  engine.permanent = d.parseObdDtcs(await elm.send('0A'), 0x0a);
-  engine.freezeFrame = await readFreezeFrame(elm);
+  engine.stored = d.parseObdDtcs(await elm.send('03', 15000), 0x03, framing);
+  engine.pending = d.parseObdDtcs(await elm.send('07', 15000), 0x07, framing);
+  engine.permanent = d.parseObdDtcs(await elm.send('0A', 15000), 0x0a, framing);
+  engine.freezeFrame = await readFreezeFrame(elm, framing, supported);
 
-  step('Reading misfire counters');
+  step('Reading engine data');
+  engine.data = await readPids(elm, SNAPSHOT_PIDS.filter((p) => supported.has(p)), framing);
+  engine.o2Layout = supported.has(0x1d) && !supported.has(0x13) ? '1D' : '13';
+  engine.info = await readVehicleInfo(elm, framing);
+
   engine.misfires = [];
-  for (const [i, mid] of MISFIRE_MIDS.entries()) {
-    const m = d.parseMisfire(await elm.send(`06${mid.toString(16).toUpperCase()}`), mid);
-    if (!m) break;
-    engine.misfires.push({ cylinder: i + 1, ...m });
+  if (d.isCan(framing)) {
+    step('Reading misfire counters');
+    for (const [i, mid] of MISFIRE_MIDS.entries()) {
+      const m = d.parseMisfire(await elm.send(`06${hex2(mid)}`), mid, framing);
+      if (!m) break;
+      engine.misfires.push({ cylinder: i + 1, ...m });
+    }
+    // Some ECUs list the misfire monitors but not the counters we decode.
+    if (engine.misfires.every((m) => m.recent === null && m.current === null)) engine.misfires = [];
   }
-  // Some ECUs list the misfire monitors but not the counters we decode.
-  if (engine.misfires.every((m) => m.recent === null && m.current === null)) engine.misfires = [];
 
-  step('Reading engine fault memory');
-  engine.memory = await readFaultMemory(elm, profile.engine, profile, { extData: profile.extData });
+  if (full) {
+    step('Reading engine fault memory');
+    engine.memory = await readFaultMemory(elm, profile.engine, profile, { extData: profile.extData });
+  } else {
+    // Only the standard OBD codes above can be read on this protocol.
+    engine.memory = { name: 'Engine', responded: true, obdOnly: true, faults: [] };
+  }
   report.engine = engine;
+  report.carKey = carKeyFor(report);
 
-  const mem = memory ? memory(report.vin) : null;
+  if (!full) {
+    report.modules = [];
+    step('Done');
+    report.transcript = transcript;
+    report.timings = timings;
+    report.finishedAt = new Date().toISOString();
+    return report;
+  }
+
+  const mem = memory ? memory(report.carKey) : null;
   const silent = new Set(!search && mem ? mem.silent : []);
   report.modules = [];
   for (const mod of profile.modules) {
@@ -432,4 +565,4 @@ async function scan(adapter, onProgress = () => {}, { search = false, memory = n
   return report;
 }
 
-module.exports = { scan, init, connect, target, request, recorder, READ_SIDS };
+module.exports = { scan, init, link, connect, target, request, recorder, readSupported, readPids, carKeyFor, READ_SIDS, OBD_PROTOCOLS };

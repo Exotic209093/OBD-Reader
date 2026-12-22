@@ -26,6 +26,9 @@ Treat these as vulnerabilities:
   the native confirm (`coding:write`/`coding:restore`), without a backup saved first, to a module
   that isn't codeable (engine, gearbox, ABS, airbags, power steering never are), to a DID outside
   the catalogue, or any flashing (34-37), routine (31), reset (11) or comms-control (28) request.
+  Also: any security access other than PSA `27 03`/`27 04` (the download level `27 01`/`27 02` is
+  never allowed), a retried key after a refusal, or anything in the developer tools
+  (`src/explore.js`, `dev:*` IPC, `npm run coding`) sending a service outside `READ_SIDS`.
 - **The renderer reaching Node or the serial port directly**, bypassing the preload bridge
   (`contextIsolation`, `sandbox`, the Content Security Policy in `renderer/index.html`).
 - **Path traversal or file writes outside** the history folder and the files the user picks.

@@ -38,7 +38,8 @@ test('full scan against replayed S1 data', async () => {
 // KWP 18 / UDS 19 (read DTCs), UDS 22 (read data) or GMLAN A9 (read DTCs,
 // sent raw with its length byte).
 const READ_ONLY = /^(?:0[1235-9A][0-9A-F]*|1[89][0-9A-F]+|22[0-9A-F]+|03A9[0-9A-F]+)$/;
-const notReadOnly = (sent) => sent.filter((c) => !c.startsWith('AT') && !READ_ONLY.test(c));
+// STI / STDI only ask an OBDLink adapter its name; they never reach the car.
+const notReadOnly = (sent) => sent.filter((c) => !c.startsWith('AT') && !/^ST(?:I|DI)$/.test(c) && !READ_ONLY.test(c));
 
 test('S1 scan is recognised as VAG and only sends read-only services', async () => {
   const elm = new ReplayElm();
@@ -127,10 +128,15 @@ test('makes are picked from the VIN', () => {
   assert.strictEqual(new Set(wmis).size, wmis.length, 'each WMI maps to one make');
 });
 
-test('cars on another OBD protocol get a clear message', async () => {
-  const elm = new ReplayElm(() => {}, 0, { ATDPN: 'A3', '7DF:0100': '48 6B 10 41 00 BE 1F B8 10 AA' });
+test('trucks (J1939) get a clear message', async () => {
+  const elm = new ReplayElm(() => {}, 0, { ATDPN: 'AA', '7DF:0100': 'NO DATA' });
   const r = await scan(elm);
-  assert.match(r.error, /ISO 9141-2/);
+  assert.match(r.error, /J1939/);
+});
+
+test('a car that does not answer says to turn the ignition on', async () => {
+  const r = await scan(new ReplayElm(() => {}, 0, { ATDPN: 'A0', '7DF:0100': 'UNABLE TO CONNECT' }));
+  assert.match(r.error, /ignition on/);
 });
 
 test('Ford scan reads Ford module addresses with UDS', async () => {

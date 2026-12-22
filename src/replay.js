@@ -4,6 +4,8 @@ const isotp = require('./isotp');
 
 const R = (...lines) => lines.join('\r');
 const h2 = (b) => b.toString(16).toUpperCase().padStart(2, '0');
+// "010C0D" -> [0x0c, 0x0d]
+const pidList = (cmd) => (cmd.slice(2).match(/../g) || []).map((h) => parseInt(h, 16));
 
 const ENGINE_LIST = R('7E8 03 7F 19 78', '7E8 10 0F 59 02 FF 00 3A E2', '7E8 21 60 00 3B 15 60 00 40', '7E8 22 77 65 AA AA AA AA AA');
 
@@ -24,6 +26,7 @@ const REPLIES = {
   ATZ: 'ELM327 v1.4b',
   // The demo adapter is an OBDLink (STN chip), so demo coding uses STPX.
   STI: 'STN1130 v4.6.4',
+  STDI: 'OBDLink SX r4.2',
   ATRV: '11.7V',
   '7DF:0100': R('SEARCHING...', '7E8 06 41 00 BE 3E A8 13'),
   '7DF:0101': '7E8 06 41 01 00 07 E1 21',
@@ -47,18 +50,75 @@ const REPLIES = {
   '712:19022D': R('77C 10 17 59 02 99 10 A8 00', '77C 21 10 10 B5 00 10 10 9A', '77C 22 00 10 10 9B 00 10 10', '77C 23 6B 00 10 AA AA AA AA'),
   '70A:19022D': R('774 10 0F 59 02 19 C1 01 20', '774 21 10 C4 02 20 10 D0 03', '774 22 10 10 AA AA AA AA AA'),
   '70C:19022D': R('776 10 0B 59 02 19 00 02 04', '776 21 10 01 7C 04 10 AA AA'),
+  // Synthetic, for the developer tools' DID sweep: 09 won't read 00A0
+  // without security access.
+  '70E:2200A0': '778 03 7F 22 33',
 };
 
-// Simulated engine for the live dashboard demo (not recorded data).
-function simulatePids(pids, t = Date.now() / 1000) {
+// S1 engine data with the engine off, for the scan's engine data section in
+// the demo. Synthetic: the 2026-10-26 capture predates that section.
+const S1_ENGINE_OFF = {
+  0x03: [0x00, 0x00],
+  0x04: [0x00],
+  0x06: [0x80],
+  0x07: [0x83],
+  0x0b: [0x63],
+  0x0d: [0x00],
+  0x0e: [0x80],
+  0x0f: [0x2a],
+  0x11: [0x26],
+  0x15: [0x5a, 0xff],
+  0x1c: [0x06],
+  0x1f: [0x00, 0x00],
+};
+
+// K-line (ISO 9141-2) reply line from engine address 10 with headers on:
+// 48 6B 10 <data> <checksum>.
+function kline(...data) {
+  const bytes = [0x48, 0x6b, 0x10, ...data];
+  return [...bytes, bytes.reduce((a, b) => a + b, 0) & 0xff].map(h2).join(' ');
+}
+
+// 01 00-style supported-PID bitmap reply bytes for a list of PIDs.
+function bitmap(pids, base = 0x00) {
+  const out = [0, 0, 0, 0];
+  for (const p of pids) {
+    const i = p - base - 1;
+    if (i >= 0 && i < 32) out[i >> 3] |= 0x80 >> (i & 7);
+  }
+  return out;
+}
+
+// One mode 01 reply (several PIDs on CAN) in the adapter's text format.
+function formatPids(raw, pids, framing = 'can11') {
+  const known = pids.filter((p) => raw[p]);
+  if (!known.length) return 'NO DATA';
+  if (framing === 'iso') return R(...known.map((p) => kline(0x41, p, ...raw[p])));
+  const data = [0x41, ...known.flatMap((p) => [p, ...raw[p]])];
+  if (data.length <= 7) return `7E8 0${data.length} ${data.map(h2).join(' ')}`;
+  const lines = [`7E8 10 ${h2(data.length)} ${data.slice(0, 6).map(h2).join(' ')}`];
+  for (let i = 6, n = 1; i < data.length; i += 7, n++) {
+    lines.push(`7E8 2${(n & 0xf).toString(16).toUpperCase()} ${data.slice(i, i + 7).map(h2).join(' ')}`);
+  }
+  return R(...lines);
+}
+
+// Simulated engine for the live dashboard demo (not recorded data). The
+// K-line demo car's front oxygen sensor on bank 1 is lazy (hovers around
+// 0.45 V instead of switching), to show what the P0130 advice describes.
+function simulatePids(pids, t = Date.now() / 1000, framing = 'can11') {
   const wave = (Math.sin(t / 3) + 1) / 2;
   const rpm = 900 + wave * 2600;
   const maf = Math.round((3 + wave * 90) * 100);
+  const sw = (phase) => [Math.sin(t * 2.6 + phase) > 0 ? 160 + Math.round(wave * 15) : 20 + Math.round(wave * 10), 0xff];
   const raw = {
+    0x03: [2, 0], // fuel system: closed loop
     0x04: [Math.round(20 + wave * 150)],
     0x05: [130],
     0x06: [128 + Math.round(Math.sin(t) * 4)],
     0x07: [131],
+    0x08: [128 + Math.round(Math.cos(t) * 4)],
+    0x09: [130],
     0x0b: [Math.round(35 + wave * 170)],
     0x0c: [(rpm * 4) >> 8, (rpm * 4) & 0xff],
     0x0d: [Math.round(30 + wave * 50)],
@@ -66,19 +126,14 @@ function simulatePids(pids, t = Date.now() / 1000) {
     0x0f: [62],
     0x10: [maf >> 8, maf & 0xff],
     0x11: [Math.round(30 + wave * 180)],
+    0x14: [88 + Math.round(Math.sin(t / 5) * 6), 0xff],
+    0x15: [135, 0xff],
+    0x18: sw(0.7),
+    0x19: [140, 0xff],
     0x33: [101],
     0x42: [0x36, 0x6a],
   };
-  const body = pids.flatMap((p) => (raw[p] ? [p, ...raw[p]] : []));
-  if (!body.length) return 'NO DATA';
-  const data = [0x41, ...body];
-  const h = (b) => b.toString(16).padStart(2, '0').toUpperCase();
-  if (data.length <= 7) return `7E8 0${data.length} ${data.map(h).join(' ')}`;
-  const lines = [`7E8 10 ${h(data.length)} ${data.slice(0, 6).map(h).join(' ')}`];
-  for (let i = 6, n = 1; i < data.length; i += 7, n++) {
-    lines.push(`7E8 2${(n & 0xf).toString(16).toUpperCase()} ${data.slice(i, i + 7).map(h).join(' ')}`);
-  }
-  return R(...lines);
+  return formatPids(raw, pids, framing);
 }
 
 // Simulated coding modules (synthetic, NOT recorded from the car): each keeps
@@ -171,22 +226,110 @@ class CodingSim {
   }
 }
 
+// 2001 Porsche Boxster S (986) on ISO 9141-2 K-line, ignition on, engine off.
+// Shaped on a real read of 2026-12-10 through an OBDLink EX (12.0 V, MIL off,
+// no stored codes, P0130 pending, no VIN over OBD); the byte values of the
+// engine data and readiness are synthetic.
+const BOXSTER_PIDS = [0x01, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11, 0x13, 0x14, 0x15, 0x18, 0x19, 0x1c];
+const BOXSTER_ENGINE_OFF = {
+  0x03: [0x00, 0x00],
+  0x04: [0x00],
+  0x05: [0x3c],
+  0x06: [0x80],
+  0x07: [0x86],
+  0x08: [0x80],
+  0x09: [0x83],
+  0x0c: [0x00, 0x00],
+  0x0d: [0x00],
+  0x0e: [0x80],
+  0x0f: [0x3b],
+  0x10: [0x00, 0x00],
+  0x11: [0x24],
+  0x13: [0x33],
+  0x14: [0x5a, 0xff],
+  0x15: [0x5a, 0xff],
+  0x18: [0x5a, 0xff],
+  0x19: [0x5a, 0xff],
+  0x1c: [0x06],
+};
+const BOXSTER_REPLIES = {
+  ATI: 'ELM327 v1.4b',
+  ATZ: 'ELM327 v1.4b',
+  STI: 'STN2232 v5.12.4',
+  STDI: 'OBDLink EX r2.7.1',
+  ATRV: '12.0V',
+  ATDPN: 'A3',
+  '7DF:0100': R('SEARCHING...', kline(0x41, 0x00, ...bitmap(BOXSTER_PIDS))),
+  // MIL off, no codes; misfire/fuel/components supported and done; catalyst,
+  // evap, secondary air, oxygen sensor and heater supported, evap not done.
+  '7DF:0101': kline(0x41, 0x01, 0x00, 0x07, 0x6d, 0x04),
+  '7DF:03': kline(0x43, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00),
+  '7DF:07': kline(0x47, 0x01, 0x30, 0x00, 0x00, 0x00, 0x00),
+  '7DF:0A': 'NO DATA',
+  '7DF:0902': 'NO DATA',
+  '7DF:0900': 'NO DATA',
+  '7DF:020200': kline(0x42, 0x02, 0x00, 0x00, 0x00),
+  '7DF:04': kline(0x44),
+};
+for (const [pid, bytes] of Object.entries(BOXSTER_ENGINE_OFF)) BOXSTER_REPLIES[`7DF:01${h2(Number(pid))}`] = kline(0x41, Number(pid), ...bytes);
+
 const ascii = (s) => Buffer.from(s, 'latin1').toString('hex').toUpperCase();
 
 // Demo S1 modules 09 / 17 / 46 with made-up but plausible long codings
-// (30 / 18 / 10 bytes) and identification.
+// (30 / 18 / 10 bytes) and identification (the IDENT_DIDS in explore.js;
+// 46 has no F18C serial). 09's coding starts with 08, the A1 8X model code
+// (docs/coding-research.md). 09 also has two made-up adaptation-like DIDs,
+// 00A1 / 00A2, so a developer DID sweep finds something; the real 8X
+// adaptation DIDs are unknown.
 const DEMO_MODULES = {
   '70E': {
     rx: '778',
-    dids: { F187: ascii('8X0907063AH'), F189: ascii('0560'), F197: ascii('BCM PQ25 H+4'), '0600': '0A180A3E0C00A00800040040E80C00102D08003000001400000000000000' },
+    dids: {
+      F187: ascii('8X0907063AH'),
+      F189: ascii('0560'),
+      F191: ascii('8X0907063A'),
+      F1A3: ascii('H07'),
+      F197: ascii('BCM PQ25 H+4'),
+      F19E: ascii('EV_BCMPQ25HELLA'),
+      F1A2: ascii('001017'),
+      F18C: ascii('00000521601734'),
+      F17C: ascii('HLA-HEL11.08.1501234567'),
+      F1AA: ascii('J519  '),
+      '0600': '08180A3E0C00A00800040040E80C00102D08003000001400000000000000',
+      '00A1': '1E',
+      '00A2': '0A',
+    },
   },
   '714': {
     rx: '77E',
-    dids: { F187: ascii('8X0920930H'), F189: ascii('0711'), F197: ascii('KOMBI'), '0600': '090E2100000C000701000000000000000000' },
+    dids: {
+      F187: ascii('8X0920930H'),
+      F189: ascii('0711'),
+      F191: ascii('8X0920930H'),
+      F1A3: ascii('H18'),
+      F197: ascii('KOMBI'),
+      F19E: `${ascii('EV_KombiPQ25VDO')}0000`,
+      F1A2: ascii('002005'),
+      F18C: ascii('VDX12345678901'),
+      F17C: ascii('VDO-BOS14.08.1500987654'),
+      F1AA: ascii('J285'),
+      '0600': '090E2100000C000701000000000000000000',
+    },
   },
   '70A': {
     rx: '774',
-    dids: { F187: ascii('8X0959433AB'), F189: ascii('0104'), F197: ascii('KSG PQ25'), '0600': '018D08000C0000000000' },
+    dids: {
+      F187: ascii('8X0959433AB'),
+      F189: ascii('0104'),
+      F191: ascii('8X0959433A'),
+      F1A3: ascii('H04'),
+      F197: ascii('KSG PQ25'),
+      F19E: ascii('EV_KSGPQ25'),
+      F1A2: ascii('001003'),
+      F17C: ascii('HLA-KSG10.08.1500456789'),
+      F1AA: ascii('J393'),
+      '0600': '018D08000C0000000000',
+    },
   },
 };
 
@@ -199,16 +342,29 @@ class ReplayElm {
   // delayMs mimics adapter round-trip time so the live demo doesn't spin.
   // options.coding: a CodingSim (tests), or null for none. The default demo
   // replies get the shared demo coding.
-  constructor(onLog = () => {}, delayMs = 0, replies = REPLIES, { coding } = {}) {
+  // options.framing: how replies are printed ('can11' or 'iso' for the K-line demo car).
+  // options.live: a live dashboard session; K-line cars then get simulated
+  //   engine data (CAN demo live data comes from the 7E0 simulation).
+  // options.pids: static engine data { pid: bytes } that answers any mode 01
+  //   request not in `replies` (the scan's engine data section).
+  constructor(onLog = () => {}, delayMs = 0, replies = REPLIES, { coding, framing = 'can11', live = false, pids } = {}) {
     this.header = '7DF';
     this.onLog = onLog;
     this.delayMs = delayMs;
     this.replies = replies;
+    this.framing = framing;
+    this.live = live;
+    this.pids = pids !== undefined ? pids : replies === REPLIES ? S1_ENGINE_OFF : null;
     this.caf = true;
     this.responses = true;
     this.codingSession = false;
     if (coding !== undefined) this.sim = coding;
     else this.sim = replies === REPLIES ? demoCoding || (demoCoding = createDemoCoding()) : null;
+  }
+
+  // The 2001 Boxster S demo car (K-line).
+  static boxster(onLog = () => {}, delayMs = 0, { live = false } = {}) {
+    return new ReplayElm(onLog, delayMs, BOXSTER_REPLIES, { coding: null, framing: 'iso', live, pids: BOXSTER_ENGINE_OFF });
   }
 
   // Replay a scan saved with its transcript ([header, command, reply] rows).
@@ -235,6 +391,8 @@ class ReplayElm {
       out = 'OK';
     } else if (cmd.startsWith('AT')) {
       out = this.adapterCommand(cmd);
+    } else if (this.live && this.framing !== 'can11' && /^01(?!00$|20$|40$)[0-9A-F]+$/.test(cmd)) {
+      out = simulatePids(pidList(cmd), Date.now() / 1000, this.framing);
     } else if (this.replies[`${this.header}:${cmd}`]) {
       out = this.replies[`${this.header}:${cmd}`];
     } else if (cmd.startsWith('ST')) {
@@ -244,7 +402,9 @@ class ReplayElm {
     } else if (this.header === '7E0' && cmd.startsWith('06')) {
       out = this.replies[`7DF:${cmd}`] || 'NO DATA';
     } else if (this.header === '7E0' && cmd.startsWith('01')) {
-      out = simulatePids(cmd.slice(2).match(/../g).map((h) => parseInt(h, 16)));
+      out = simulatePids(pidList(cmd));
+    } else if (this.pids && /^01(?:[0-9A-F]{2})+$/.test(cmd)) {
+      out = formatPids(this.pids, pidList(cmd), this.framing);
     } else {
       out = 'NO DATA';
     }
@@ -314,4 +474,4 @@ class ReplayElm {
   }
 }
 
-module.exports = { ReplayElm, simulatePids, CodingSim, createDemoCoding };
+module.exports = { ReplayElm, simulatePids, formatPids, kline, bitmap, CodingSim, createDemoCoding, BOXSTER_REPLIES };

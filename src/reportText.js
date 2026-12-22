@@ -23,13 +23,21 @@ const FREEZE_FIELDS = [
 
 const freezeText = (values) => FREEZE_FIELDS.filter(([k]) => values[k] !== undefined).map(([k, fmt]) => fmt(values[k])).join(', ');
 
+const { dataRows } = require('./engineData');
+
 function reportText(r) {
   const L = [];
   const e = r.engine;
   L.push('OBD READER SCAN REPORT');
   L.push(`Date: ${new Date(r.finishedAt).toLocaleString()}`);
+  if (r.carName) L.push(`Car: ${r.carName}`);
   if (r.vin) L.push(`VIN: ${r.vin}${r.make && r.make.name ? ` (${r.make.name})` : ''}`);
-  L.push(`Adapter: ${r.adapter}   Battery: ${r.voltage ? `${r.voltage} V` : '-'}`);
+  else L.push('VIN: not reported by the car');
+  L.push(`Adapter: ${r.adapterName || r.adapter}   Battery: ${r.voltage ? `${r.voltage} V` : '-'}`);
+  if (r.protocol) {
+    L.push(`Protocol: ${r.protocol.name}${r.ecus && r.ecus.length ? `   Answered: ${r.ecus.map((x) => `${x.role} (${x.id})`).join(', ')}` : ''}`);
+    if (r.coverage === 'engine') L.push('Coverage: engine and emissions only (standard OBD-II). ABS, airbags and body modules need a make-specific tool on this protocol.');
+  }
   L.push('');
   if (r.cleared) {
     L.push(`CODES CLEARED ${new Date(r.cleared.at).toLocaleString()} (report below is the rescan after)`);
@@ -66,9 +74,20 @@ function reportText(r) {
     const waiting = e.monitor.readiness.filter((r) => !r.complete).map((r) => r.name);
     L.push(`  Readiness: ${waiting.length ? `not finished: ${waiting.join(', ')}` : 'all finished'}`);
   }
+  const rows = dataRows(e);
+  if (rows.length) {
+    L.push('');
+    L.push('ENGINE DATA (at the time of the scan)');
+    for (const row of rows) L.push(`  ${row.label}: ${row.text}`);
+  }
+  const info = e.info || {};
+  for (const c of info.calibrations || []) L.push(`  Calibration id (${c.ecu}): ${c.text}`);
+  for (const n of info.ecuNames || []) L.push(`  Unit name (${n.ecu}): ${n.text}`);
   L.push('');
   L.push('OTHER MODULES');
-  if (r.make && !r.make.verified) {
+  if (r.coverage === 'engine') {
+    L.push(`  Not read: ${r.protocol ? r.protocol.name : 'this protocol'} only gives a standard cable the engine and emissions systems.${r.make && r.make.tool ? ` Use ${r.make.tool} for the rest.` : ''}`);
+  } else if (r.make && !r.make.verified) {
     L.push(`  (Module list for ${r.make.name || 'this car'} not yet checked on a real car; "no answer" may just mean a different address.)`);
   }
   for (const m of r.modules) {

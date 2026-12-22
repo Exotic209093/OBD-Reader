@@ -5,40 +5,67 @@ const d = require('./decode');
 const isotp = require('./isotp');
 const { init, connect, target, request, recorder, READ_SIDS } = require('./scan');
 const cat = require('./codingCatalog');
+const seedkey = require('./seedkey');
 
 // Services coding may use on top of the read-only ones. codingAllowed() is
 // what's enforced: it also checks sub-functions, addresses and DIDs.
+// (27 is only ever allowed per platform and sub-function, see below.)
 const CODE_SIDS = [...READ_SIDS, 0x10, 0x2e, 0x3e];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const h2 = (b) => b.toString(16).toUpperCase().padStart(2, '0');
 const nrcName = (nrc) => d.NRC[nrc] || `NRC 0x${h2(nrc)}`;
 
-// tx -> DIDs that may be written there: codeable modules of a platform that
-// can be written, and only their listed DIDs.
-function writableDids(platform, features) {
+// PSA security access (27 03 seed / 27 04 key) and the traceability write that
+// must follow a PSA configuration write. See docs/coding.md and src/seedkey.js.
+const PSA_SEED_REQUEST = 0x03;
+const PSA_SEND_KEY = 0x04;
+const PSA_TRACE_DID = 0x2901;
+// "Secured traceability" data from the Mittns walkthrough of a 2018 Peugeot 3008
+// GT (docs/coding-research.md section 2): `2E 2901 FD000000010101`. UNVERIFIED:
+// what the bytes mean is unknown and it hasn't been seen on a Corsa F, so check
+// it against the car's own diagnostic traffic before writable is ever enabled.
+const PSA_TRACE_WRITE = '2E2901FD000000010101';
+const PSA_KEY_BYTES = seedkey.KEY_HEX_LEN / 2;
+
+// tx -> what may be sent there: codeable modules of a platform that can be
+// written. dids = the DIDs that may be written; psa = the platform uses PSA
+// security access; key = the module's PSA application key (null if unknown).
+function writableModules(platform, features) {
   const out = new Map();
   if (!cat.canWrite(platform)) return out;
+  const psa = platform.security === 'psa';
   for (const mod of platform.modules) {
-    if (cat.isCodeable(platform, mod)) out.set(mod.tx.toUpperCase(), new Set(cat.moduleDids(platform, mod, features)));
+    if (cat.isCodeable(platform, mod)) {
+      out.set(mod.tx.toUpperCase(), { dids: new Set(cat.moduleDids(platform, mod, features)), psa, key: psa ? cat.securityKeyOf(mod) : null });
+    }
   }
   return out;
 }
 
 // Allowlist predicate for recorder(): read-only services anywhere; 10 01 /
 // 10 03, 3E 00 and 2E only to a codeable module of a writable platform, 2E
-// only for that module's DIDs. 27 (security access) stays refused until a
-// platform's scheme is implemented; 04/14/11/28/31/34-37/85 are never allowed.
+// only for that module's DIDs. 27 only on a PSA platform, only to a module
+// with a securityKey, and only `27 03` (seed) and `27 04 <key>`: never 27 01 /
+// 27 02 (download level) or any other sub-function. On PSA, `2E 2901 <data>`
+// (traceability) is also allowed. 04/14/11/28/31/34-37/85 are never allowed.
 function codingAllowed(platform, features = platform ? cat.featuresFor(platform.id) : []) {
-  const writable = writableDids(platform, features);
+  const writable = writableModules(platform, features);
   return (bytes, header) => {
     const [sid] = bytes;
     if (READ_SIDS.includes(sid)) return true;
-    const dids = writable.get(String(header).toUpperCase());
-    if (!dids) return false;
+    const m = writable.get(String(header).toUpperCase());
+    if (!m) return false;
     if (sid === 0x10) return bytes.length === 2 && (bytes[1] === 0x01 || bytes[1] === 0x03);
     if (sid === 0x3e) return bytes.length === 2 && bytes[1] === 0x00;
-    if (sid === 0x2e) return bytes.length > 3 && dids.has((bytes[1] << 8) | bytes[2]);
+    if (sid === 0x27) {
+      if (!m.psa || !m.key) return false;
+      return (bytes.length === 2 && bytes[1] === PSA_SEED_REQUEST) || (bytes.length === 2 + PSA_KEY_BYTES && bytes[1] === PSA_SEND_KEY);
+    }
+    if (sid === 0x2e) {
+      const did = (bytes[1] << 8) | bytes[2];
+      return bytes.length > 3 && (m.dids.has(did) || (m.psa && did === PSA_TRACE_DID));
+    }
     return false;
   };
 }
@@ -55,6 +82,20 @@ const WRITE_NRC = {
   0x7f: 'refused: needs a different diagnostic session',
 };
 const writeError = (nrc) => WRITE_NRC[nrc] || `refused (${nrcName(nrc)})`;
+
+// What a failed security access means, in plain English. A failed key is never
+// retried: PSA modules lock out after a few wrong keys.
+const WAIT = "Don't try again for at least 10 minutes (ignition off).";
+const SECURITY_NRC = {
+  0x12: "the module doesn't support this security access request",
+  0x13: 'the module says the security access request or key has the wrong length',
+  0x22: 'the module says conditions are not correct for security access (ignition on, engine off)',
+  0x24: 'the module says the security access requests came in the wrong order',
+  0x35: `the module rejected the security key (invalid key). ${WAIT} Check that the key matches this module's exact variant first.`,
+  0x36: `the module has locked security access after too many wrong keys. ${WAIT}`,
+  0x37: `the module's security lockout timer is still running. ${WAIT}`,
+};
+const securityError = (nrc) => `security access failed: ${SECURITY_NRC[nrc] || nrcName(nrc)}`;
 
 // 22 <did> -> { hex } (data only, no 62/DID prefix) or { error }.
 async function readDid(elm, did, tries = 3) {
@@ -175,6 +216,9 @@ function writeTarget(platform, features, reading, key, did) {
   const mod = platform.modules.find((m) => m.key === key);
   if (!mod) throw new Error(`Unknown module ${key}.`);
   if (!cat.isCodeable(platform, mod)) throw new Error(`${mod.name} can't be changed with this app.`);
+  if (platform.security === 'psa' && !cat.securityKeyOf(mod)) {
+    throw new Error(`${mod.name} can't be changed yet: its security key isn't known for this car, so nothing is sent to it.`);
+  }
   if (did === null || !cat.moduleDids(platform, mod, features).includes(did)) {
     throw new Error(`Data ${did === null ? '?' : cat.didHex(did)} isn't on the coding list for ${mod.name}.`);
   }
@@ -350,9 +394,13 @@ const RESPONSE_PENDING = (m) => m.data[0] === 0x7f && m.data[1] === 0x2e && m.da
 // 2E write -> finalReply, { error } when it was never sent (refused or the
 // ISO-TP transfer failed), or null when no final answer came.
 async function sendWrite(elm, it, pendingMs) {
+  return send2E(elm, `2E${it.did}${it.after}`, pendingMs);
+}
+
+async function send2E(elm, payload, pendingMs) {
   let raw;
   try {
-    raw = await elm.sendPayload(`2E${it.did}${it.after}`, 15000);
+    raw = await elm.sendPayload(payload, 15000);
   } catch (err) {
     if (err.code === 'REFUSED' || err.code === 'ISOTP') return { error: err.message };
     throw err;
@@ -362,6 +410,26 @@ async function sendWrite(elm, it, pendingMs) {
   // finish; the read-back then shows whether the write went in.
   if (!reply && d.parseMessages(raw).some(RESPONSE_PENDING)) await sleep(pendingMs);
   return reply;
+}
+
+// PSA unlock: 27 03 (seed), key from src/seedkey.js, 27 04 <key> straight away
+// (the module wants it within about 5 s of the seed). One attempt, never a
+// retry: a wrong key costs an attempt and the module locks out after a few.
+// Returns null when unlocked, else a plain-English reason.
+async function psaUnlock(elm, appKey) {
+  const seedReply = await request(elm, '2703', 0x27, 1);
+  if (!seedReply) return 'security access failed: no answer to the seed request';
+  if (!seedReply.ok) return securityError(seedReply.nrc);
+  const seed = isotp.toHex(seedReply.data.slice(2));
+  if (seedReply.data[1] !== PSA_SEED_REQUEST || seed.length !== seedkey.SEED_HEX_LEN) {
+    return `security access failed: unexpected seed reply (${isotp.toHex(seedReply.data)})`;
+  }
+  // An all-zero seed is the standard UDS way of saying "already unlocked".
+  if (/^0+$/.test(seed)) return null;
+  const keyReply = await request(elm, `2704${seedkey.psaKey(seed, appKey)}`, 0x27, 1);
+  if (!keyReply) return 'security access failed: no answer to the key. Check the module before trying again; do not retry for 10 minutes.';
+  if (!keyReply.ok) return securityError(keyReply.nrc);
+  return null;
 }
 
 // What the read-back says about one write. readback is only given when the
@@ -383,8 +451,9 @@ function outcome(it, reply, back) {
   return { ok: false, error: "the coding read back doesn't match what was written; restore the backup", readback: now };
 }
 
-// All writes to one module: re-read, back up, battery check, 10 03, each 2E,
-// 10 01 (always, once 10 03 was tried), then read back. Returns why the
+// All writes to one module: re-read, back up, battery check, 10 03, (PSA:
+// 27 03 + 27 04 <key>), each 2E, (PSA: 2E 2901 traceability), 10 01 (always,
+// once 10 03 was tried), then read back. Returns why the
 // remaining modules must not be written, or null to carry on.
 async function writeModule(ctx, { mod, items }) {
   const { elm, onProgress } = ctx;
@@ -395,6 +464,13 @@ async function writeModule(ctx, { mod, items }) {
     ctx.results.push({ module: it.module, name: it.name, did: it.did, before: it.before, after: it.after, ...fields });
   };
   const failRest = (error) => [...open].forEach((it) => done(it, { ok: false, error }));
+  // PSA: no security key means nothing at all is sent to this module.
+  const psa = ctx.platform.security === 'psa';
+  const appKey = psa ? cat.securityKeyOf(mod) : null;
+  if (psa && !appKey) {
+    failRest(`${mod.name}'s security key isn't known, so nothing was sent to it`);
+    return null;
+  }
   try {
     await target(elm, mod);
     onProgress(`Checking ${mod.name}`);
@@ -426,12 +502,25 @@ async function writeModule(ctx, { mod, items }) {
     onProgress(`Writing ${mod.name}`);
     const replies = new Map();
     let session = null;
+    let locked = null; // why PSA security access failed (nothing was written)
+    let traceError = null; // why the PSA traceability write failed
     try {
       session = await request(elm, '1003', 0x10);
       if (session && session.ok) {
-        for (const it of ready) {
-          sent.add(it);
-          replies.set(it, await sendWrite(elm, it, ctx.pendingMs));
+        if (psa) locked = await psaUnlock(elm, appKey);
+        if (!locked) {
+          for (const it of ready) {
+            sent.add(it);
+            replies.set(it, await sendWrite(elm, it, ctx.pendingMs));
+          }
+          // Traceability goes after the writes (else the module logs B1003), but
+          // not when every write was refused: then nothing changed to trace.
+          if (psa && [...replies.values()].some((r) => !r || r.ok)) {
+            const trace = await send2E(elm, PSA_TRACE_WRITE, ctx.pendingMs);
+            if (!trace) traceError = 'no clear answer from the module';
+            else if (trace.error) traceError = trace.error;
+            else if (!trace.ok) traceError = writeError(trace.nrc);
+          }
         }
       }
     } finally {
@@ -441,9 +530,20 @@ async function writeModule(ctx, { mod, items }) {
       failRest(`${session ? writeError(session.nrc) : 'no answer to the extended session request'}; nothing was written`);
       return null;
     }
+    if (locked) {
+      failRest(`${locked}; nothing was written`);
+      return null;
+    }
 
     onProgress(`Checking ${mod.name}`);
-    for (const it of ready) done(it, outcome(it, replies.get(it), await readDid(elm, it.didNum)));
+    for (const it of ready) {
+      const res = outcome(it, replies.get(it), await readDid(elm, it.didNum));
+      if (res.ok && traceError) {
+        done(it, { ok: false, error: `written, but the traceability write (2E 2901) failed (${traceError}), so the module may log fault B1003; do not write again, check the module`, readback: res.readback });
+      } else {
+        done(it, res);
+      }
+    }
   } catch (err) {
     for (const it of [...open]) {
       done(it, { ok: false, error: sent.has(it) ? `adapter error after writing (${err.message}); read the car again to check` : `adapter error (${err.message}); nothing was written` });
@@ -467,7 +567,7 @@ async function writeCoding(adapter, reading, plan, options = {}) {
   if (!items.length) return result;
 
   const elm = recorder(adapter, transcript, codingAllowed(platform, features));
-  const ctx = { elm, reading, backup, onProgress, minVoltage, pendingMs, results: result.results };
+  const ctx = { platform, elm, reading, backup, onProgress, minVoltage, pendingMs, results: result.results };
   try {
     onProgress('Resetting adapter');
     await init(elm);

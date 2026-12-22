@@ -14,7 +14,9 @@ actually bricks modules. Every write is backed up first and can be restored.
    - `10 01` / `10 03` (default / extended session) — no other sub-functions,
    - `2E <did> ...` only for a DID listed for that module in the platform catalogue,
    - `3E 00` tester present,
-   - `27` only for platforms whose `security` is implemented (none yet; PSA later).
+   - `27 03` / `27 04 <key>` only for platforms with `security: 'psa'` that can write, to modules
+     with a `securityKey` (implemented; the PSA platform is still `writable: false`), plus the
+     PSA `2E 2901` traceability write. Never `27 01`/`27 02`.
    Checked per request (header + full payload), not just per service id.
    **Never:** 04/14 (clearing has its own path), 11 reset, 28, 31 routines,
    34/35/36/37 download/upload, 85.
@@ -140,6 +142,75 @@ New tab **Features** next to Scan / Live / History. While it's open the header t
   then re-read -> `{ results, reading }`, or `null` if cancelled.
 - `coding:backups (vin)` -> list; `coding:restore (port, backupId)` -> confirm, write, re-read.
 - Uses the existing `busy` claim, so coding can't run during a scan or live session.
+
+## Developer tools (hidden from normal users)
+
+Tools for building and checking the catalogue on a real car. **All read-only** (`READ_SIDS`
+only, via `recorder()`), so they need no new safety rules. In the app they live in a
+**Developer** panel that is hidden until toggled with Ctrl+Shift+D (or the app is started with
+`--dev`); the CLI is `npm run coding -- <port|DEMO> <command>`.
+
+`src/explore.js` (pure functions + read-only sequences):
+
+```js
+IDENT_DIDS  // { F187: 'partNo', F189: 'swVersion', F191: 'hwPartNo', F1A3: 'hwVersion',
+            //   F197: 'systemName', F19E: 'odxFile', F1A2: 'odxVersion', F18C: 'serial',
+            //   F17C: 'fazit', F1AA: 'workshopName', 0600: 'coding' }
+adapterInfo(adapter) -> { ati, sti, stdi, stn, firmware, voltage }        // talks to the adapter only
+identify(adapter, modules, onProgress) -> { at, vin, voltage, adapter, stn,
+  modules: [{ name, tx, rx, responded, ident: { partNo, swVersion, ... }, coding: hex|null }], transcript }
+sweepDids(adapter, mod, { from, to, list, onProgress }) -> { at, tx, rx,
+  dids: { 'XXXX': hex }, refused: { 'XXXX': nrc },  // refused = answered with an NRC other than 31
+  silent: bool, transcript }
+snapshot(adapter, { modules: [{ name, tx, rx, dids: [number] }] }, onProgress) -> { at, vin,
+  modules: [{ name, tx, rx, data: { 'XXXX': hex }, errors: { 'XXXX': reason } }], transcript }
+diffSnapshots(a, b) -> [{ name, tx, did, byte, before, after,       // pure; one entry per changed byte
+  bits: [{ bit, mask, before, after }] } | { name, tx, did, lengthChanged: true, before, after }]
+featureTemplate(change, { platform, moduleKey, name, category }) -> feature   // pure; verified: false,
+  // options [{ label: 'Off', value: before & mask }, { label: 'On', value: after & mask }], source 'snapshot diff <at>'
+firstCarCheck(adapter, { history, onProgress }) -> { at, adapter info, vin, platform, reading (readCoding),
+  ident (identify on platform + remembered modules), checks: [{ name, ok, detail }], transcript }
+  // checks include: STN/STPX available, battery >= 12.4 V, VIN read, platform known,
+  // each platform module answered 22 0600, audi-8x: byte 0 of 09 coding == 0x08 (indexing sanity)
+```
+
+`src/exploreStore.js`: `ExploreStore(dir)` saves/loads/lists dev JSON (snapshots, sweeps,
+checks) under `<userData>/coding/dev/` (demo: `coding-demo/dev/`), safe ids, newest first.
+Saved results keep their transcript so `ReplayElm.fromTranscript()` can turn a real car session
+into a test fixture.
+
+CLI commands: `adapter`, `check`, `ident`, `dids <tx> <rx> <from>-<to>`, `read <tx> <rx> <did>`,
+`snap <name> [--dids <tx>:<did>,...]`, `diff <a> <b>` (prints changes and feature templates), `list`.
+
+## PSA security access (groundwork, still read-only)
+
+`src/seedkey.js` implements the public PSA seed/key algorithm (ludwig-v/psa-seedkey-algorithm,
+GPL-3.0, credited in the file). `security: 'psa'` in `coding.js` means: after `10 03`, `27 03`
+(seed) then `27 04 <key>` using the module's `securityKey` from the catalogue; after the writes,
+the `2E 2901` traceability write. Only `27 03`/`27 04` are ever allowed (never `27 01`/`27 02`, the
+download level). A module without a `securityKey` is refused before anything is sent. The PSA
+platform stays `writable: false` until a read-only probe of the car confirms reach, gateway and key.
+
+## First session on a real car (runbook)
+
+Engine off, ignition on, charger on if possible. Every step up to 5 is read-only.
+
+1. `npm run coding -- COM7 adapter`: confirms STN firmware (STPX) and voltage. No car needed.
+2. `npm run coding -- COM7 check`: VIN, platform, every module's coding and identification,
+   byte-0 sanity check, which catalogue features this car can use. Saved with its transcript.
+   If any check fails, stop and look at it before going further.
+3. `npm run coding -- COM7 ident`: also identifies the modules earlier scans found.
+4. Turn the saved check into a test fixture (`ReplayElm.fromTranscript`) so later changes are
+   tested against this car's real replies.
+5. Map a setting: `snap before`, change it in the car's own menu (or MMI), `snap after`,
+   `diff before after`; paste the printed template into `codingFeatures.js` (`verified: false`).
+   For adaptation channels, first `dids <tx> <rx> <range>` to find which DIDs exist.
+6. First write (app, Features tab): one harmless, visible setting; check it on the car; then
+   restore it from Backups and check again. Only then set that feature `verified: true`, and the
+   platform `verified: true` once a write and restore both worked.
+
+PSA (Corsa F): steps 1-5 only. Step 2 answers whether the BSI is reachable on pins 6/14.
+Writes stay off until the gateway, BSI variant and key are confirmed.
 
 ## Phases
 

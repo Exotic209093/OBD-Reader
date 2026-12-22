@@ -7,30 +7,42 @@ const { clearFaults } = require('./clear');
 const { ReplayElm } = require('./replay');
 const { LiveSession, samplesToCsv } = require('./live');
 const { buildAdvice } = require('./advice');
-const { History, compareReports } = require('./history');
+const { History, compareReports, carOf } = require('./history');
 const { reportText } = require('./reportText');
+const { dataRows, obdCodes } = require('./engineData');
+const { lookup, codeFamily } = require('./codes');
 const { readCoding, planChanges, writeCoding, planRestore } = require('./coding');
 const { CodingStore } = require('./codingStore');
 const { PLATFORMS, canWrite } = require('./codingCatalog');
+const explore = require('./explore');
+const { ExploreStore } = require('./exploreStore');
 
-// --demo replays a recorded scan instead of using a real cable.
+// --demo replays recorded scans instead of using a real cable: the 2016 Audi
+// S1 (CAN, every module) and a 2001 Porsche Boxster S (K-line, engine only).
 const DEMO = process.argv.includes('--demo');
-const DEMO_PORT = { path: 'DEMO', label: 'Demo (recorded Audi S1 scan)', likelyAdapter: true };
+// --dev shows the Developer tab straight away (Ctrl+Shift+D toggles it either way).
+const DEV = process.argv.includes('--dev');
+const DEMO_PORTS = [
+  { path: 'DEMO', label: 'Demo: 2016 Audi S1 (CAN)', likelyAdapter: true },
+  { path: 'DEMO-KLINE', label: 'Demo: 2001 Porsche Boxster S (K-line)', likelyAdapter: true },
+];
 
 let win;
-let busy = null; // 'scan' | 'live' | 'clear' | 'coding'
+let busy = null; // 'scan' | 'live' | 'clear' | 'coding' | 'dev'
 let live = null;
 let history;
 let codingStore;
+let exploreStore;
 let lastReading = null; // coding plans are always built from this, never from renderer data
 
 function createWindow() {
   win = new BrowserWindow({
-    width: 1140,
-    height: 860,
+    width: 1280,
+    height: 900,
     minWidth: 780,
-    backgroundColor: '#0f1115',
+    backgroundColor: '#161c23',
     title: 'OBD Reader',
+    icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -46,32 +58,49 @@ const sendToUi = (channel, payload) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 };
 
-function adapterFor(portPath, log, delayMs = 0) {
-  return portPath === DEMO_PORT.path ? new ReplayElm(log, delayMs) : new Elm(log);
+function adapterFor(portPath, log, delayMs = 0, { live = false } = {}) {
+  if (DEMO && portPath === 'DEMO') return new ReplayElm(log, delayMs);
+  if (DEMO && portPath === 'DEMO-KLINE') return ReplayElm.boxster(log, delayMs, { live });
+  return new Elm(log);
 }
 
 function claim(kind) {
   if (busy) {
     throw new Error(
-      busy === 'live' ? 'Stop the live dashboard first.' : busy === 'coding' ? 'Car coding is already in progress. Wait for it to finish.' : 'A scan is already running.',
+      busy === 'live'
+        ? 'Stop the live dashboard first.'
+        : busy === 'coding'
+          ? 'Car coding is already in progress. Wait for it to finish.'
+          : busy === 'dev'
+            ? 'A developer read is already running. Cancel it or wait for it to finish.'
+            : 'A scan is already running.',
     );
   }
   busy = kind;
 }
 
-ipcMain.handle('ports:list', async () => (DEMO ? [DEMO_PORT] : Elm.listPorts()));
+ipcMain.handle('ports:list', async () => (DEMO ? DEMO_PORTS : Elm.listPorts()));
 
 async function scanAndSave(elm, options, extra = {}) {
-  const memory = (vin) => history.carMemory(vin);
-  const report = await scan(elm, (label) => sendToUi('scan:progress', label), { ...options, memory });
+  const memory = (car) => history.carMemory(car);
+  const report = await scan(elm, (label) => sendToUi('scan:progress', label), { ...options, memory, hint: history.lastProtocol() });
   if (report.error) return report;
   Object.assign(report, extra);
   report.advice = buildAdvice(report, history.adviceContext(report));
-  const prev = history.latest(report.vin);
+  const prev = history.latest(carOf(report));
   if (prev) report.comparison = compareReports(prev, report);
   history.save(report);
-  return report;
+  return withCarName(report);
 }
+
+// What the page shows besides the saved report: the car's name (looked up
+// fresh, so a rename shows on old scans too) and the engine data rows.
+const withCarName = (report) => ({
+  ...report,
+  carName: history.carName(report),
+  carNamed: Boolean(history.carNames()[carOf(report)]),
+  view: { dataRows: dataRows(report.engine), obdCodes: obdCodes(report) },
+});
 
 ipcMain.handle('scan:run', async (_e, portPath, options = {}) => {
   claim('scan');
@@ -104,7 +133,7 @@ ipcMain.handle('clear:run', async (_e, portPath, targets, options = {}) => {
   const elm = adapterFor(portPath, (line) => sendToUi('scan:log', line));
   try {
     await elm.open(portPath);
-    const cleared = await clearFaults(elm, targets, (label) => sendToUi('scan:progress', label));
+    const cleared = await clearFaults(elm, targets, (label) => sendToUi('scan:progress', label), { hint: history.lastProtocol() });
     return await scanAndSave(elm, { search: options.search === true }, { cleared });
   } finally {
     await elm.close();
@@ -282,16 +311,178 @@ ipcMain.handle('coding:restore', async (_e, portPath, backupId) => {
   }
 });
 
+// ---------- developer tools (hidden panel; everything here is read-only) ----------
+// These only call src/explore.js, which sends READ_SIDS requests through recorder().
+// Nothing in this section writes to the car.
+
+ipcMain.handle('dev:enabled', () => DEV);
+
+const hex3 = (v, what) => {
+  if (typeof v !== 'string' || !/^[0-9a-fA-F]{3}$/.test(v)) throw new Error(`${what} must be 3 hex digits.`);
+  return v.toUpperCase();
+};
+
+function checkDevName(name) {
+  if (typeof name !== 'string' || !/^[\w-]{1,40}$/.test(name)) throw new Error('Name: 1-40 letters, digits, - or _.');
+  return name;
+}
+
+// Same rule as ExploreStore.file(): a file name, nothing that can climb out of the folder.
+function checkDevId(id) {
+  if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id)) throw new Error('Invalid saved result id.');
+  return id;
+}
+
+function checkDid16(v, what) {
+  if (!Number.isInteger(v) || v < 0 || v > 0xffff) throw new Error(`${what} must be a whole number from 0 to 65535.`);
+  return v;
+}
+
+function checkDevModule(m, withDids) {
+  if (!m || typeof m !== 'object' || Array.isArray(m)) throw new Error('Invalid module.');
+  const name = typeof m.name === 'string' && m.name ? m.name.replace(/[^\w .\-/()]/g, '').slice(0, 60) : null;
+  const mod = { name: name || `Module ${String(m.tx).toUpperCase()}`, tx: hex3(m.tx, 'tx'), rx: hex3(m.rx, 'rx') };
+  if (withDids) {
+    if (!Array.isArray(m.dids) || m.dids.length < 1 || m.dids.length > 512) throw new Error('Invalid DID list (1-512 entries).');
+    mod.dids = m.dids.map((d) => checkDid16(d, 'DID'));
+  }
+  return mod;
+}
+
+function checkDevModules(list, { withDids = false, max = 16 } = {}) {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list) || list.length > max) throw new Error(`At most ${max} modules.`);
+  return list.map((m) => checkDevModule(m, withDids));
+}
+
+let devAbort = null; // AbortController of the running dev job (dev:cancel aborts it)
+
+// Claims the adapter ('dev' shares the busy lock, so it can't overlap a scan, live data or coding).
+async function withDev(portPath, fn) {
+  checkPort(portPath);
+  claim('dev');
+  devAbort = new AbortController();
+  const elm = adapterFor(portPath, (line) => sendToUi('scan:log', line));
+  try {
+    await elm.open(portPath);
+    return await fn(elm, devAbort.signal);
+  } finally {
+    await elm.close();
+    busy = null;
+    devAbort = null;
+  }
+}
+
+// Jobs without an AbortSignal stop by throwing from their progress callback.
+const devProgress = (label) => {
+  if (devAbort && devAbort.signal.aborted) throw new Error('cancelled');
+  sendProgress(label);
+};
+
+// Without the (large) transcripts: the UI never shows them, and the saved file keeps them.
+const slim = (v) => {
+  if (!v || typeof v !== 'object') return v;
+  const { transcript, ...rest } = v;
+  for (const k of ['reading', 'ident']) if (rest[k] && typeof rest[k] === 'object') rest[k] = slim(rest[k]);
+  return rest;
+};
+
+// Saves the full result and returns it slimmed, plus its saved id. Failed jobs ({ error }) aren't saved.
+function saveDev(kind, name, result) {
+  if (result.error) return slim(result);
+  const id = exploreStore.save({ kind, name, at: result.at, data: result });
+  return { ...slim(result), id, kind };
+}
+
+ipcMain.handle('dev:cancel', () => {
+  if (busy === 'dev' && devAbort) devAbort.abort();
+});
+
+ipcMain.handle('dev:adapter', (_e, portPath) => withDev(portPath, (elm) => explore.adapterInfo(elm)));
+
+ipcMain.handle('dev:check', (_e, portPath) =>
+  withDev(portPath, async (elm) => saveDev('check', 'first-car-check', await explore.firstCarCheck(elm, { history, onProgress: devProgress }))),
+);
+
+ipcMain.handle('dev:identify', (_e, portPath, extraModules) => {
+  const extra = checkDevModules(extraModules);
+  // Platform + remembered modules come from main's own catalogue and history; the page only adds custom tx/rx pairs.
+  const modules = (vin) => {
+    const base = explore.identModules(vin, history);
+    return [...base, ...extra.filter((x) => !base.some((m) => m.tx.toUpperCase() === x.tx))];
+  };
+  return withDev(portPath, async (elm) => saveDev('ident', 'identify', await explore.identify(elm, modules, devProgress)));
+});
+
+ipcMain.handle('dev:sweep', (_e, portPath, range) => {
+  if (!range || typeof range !== 'object') throw new Error('Invalid sweep range.');
+  const tx = hex3(range.tx, 'tx');
+  const rx = hex3(range.rx, 'rx');
+  const from = checkDid16(range.from, 'from');
+  const to = checkDid16(range.to, 'to');
+  if (from > to) throw new Error('"from" must not be above "to".');
+  return withDev(portPath, async (elm, signal) => {
+    const result = await explore.sweepDids(elm, { tx, rx }, { from, to, signal, onProgress: sendProgress });
+    return saveDev('sweep', `${tx}-${rx}-${didKey(from)}-${didKey(to)}`, result);
+  });
+});
+
+ipcMain.handle('dev:snapshot', (_e, portPath, opts) => {
+  if (!opts || typeof opts !== 'object') throw new Error('Invalid snapshot options.');
+  const name = checkDevName(opts.name);
+  let modules = null; // null: every platform module's catalogue DIDs
+  if (opts.modules !== undefined && opts.modules !== null) modules = checkDevModules(opts.modules, { withDids: true });
+  else if (opts.extraDids !== undefined) {
+    if (!Array.isArray(opts.extraDids) || opts.extraDids.length > 256) throw new Error('Invalid extra DID list.');
+    const extra = opts.extraDids.map((d) => checkDid16(d, 'DID'));
+    modules = (vin) => explore.snapshotModules(vin).map((m) => ({ ...m, dids: [...new Set([...m.dids, ...extra])] }));
+  }
+  return withDev(portPath, async (elm) => saveDev('snapshot', name, await explore.snapshot(elm, { modules }, devProgress)));
+});
+
+const loadSavedPair = (idA, idB) => {
+  const a = exploreStore.load(checkDevId(idA));
+  const b = exploreStore.load(checkDevId(idB));
+  if (!a.data || !b.data) throw new Error('Pick two saved results to compare.');
+  return [a.data, b.data];
+};
+
+ipcMain.handle('dev:diff', (_e, idA, idB) => explore.diffSnapshots(...loadSavedPair(idA, idB)));
+
+const TEMPLATE_CATEGORIES = ['Lights', 'Locking', 'Instruments', 'Comfort', 'Infotainment'];
+
+ipcMain.handle('dev:template', (_e, idA, idB, index, opts) => {
+  if (!Number.isInteger(index) || index < 0 || index > 100000) throw new Error('Invalid change number.');
+  if (!opts || typeof opts !== 'object') throw new Error('Invalid template options.');
+  if (typeof opts.platform !== 'string' || !/^[\w-]{1,40}$/.test(opts.platform)) throw new Error('Platform id: letters, digits, - or _.');
+  if (typeof opts.moduleKey !== 'string' || !/^\w{1,16}$/.test(opts.moduleKey)) throw new Error('Module key: letters or digits.');
+  if (typeof opts.name !== 'string' || !opts.name.trim() || opts.name.length > 80) throw new Error('Give the setting a name (up to 80 characters).');
+  if (!TEMPLATE_CATEGORIES.includes(opts.category)) throw new Error('Pick a category.');
+  const change = explore.diffSnapshots(...loadSavedPair(idA, idB))[index];
+  if (!change || !Number.isInteger(change.byte)) throw new Error('That change cannot become a setting (it is gone, added, removed or its length changed).');
+  const feature = explore.featureTemplate(change, { platform: opts.platform, moduleKey: opts.moduleKey, name: opts.name.trim(), category: opts.category });
+  return { feature, text: explore.featureJs(feature) };
+});
+
+ipcMain.handle('dev:list', () => exploreStore.list());
+ipcMain.handle('dev:load', (_e, id) => exploreStore.load(checkDevId(id)));
+
+ipcMain.handle('dev:copy', (_e, text) => {
+  if (typeof text !== 'string' || text.length > 20000) throw new Error('Nothing to copy.');
+  clipboard.writeText(text);
+});
+
 ipcMain.handle('live:start', async (_e, portPath) => {
   claim('live');
-  const elm = adapterFor(portPath, () => {}, 40);
+  const elm = adapterFor(portPath, () => {}, 40, { live: true });
   try {
     await elm.open(portPath);
   } catch (err) {
     busy = null;
     throw err;
   }
-  live = new LiveSession(elm, (sample) => sendToUi('live:data', sample));
+  live = new LiveSession(elm, (sample) => sendToUi('live:data', sample), { hint: history.lastProtocol() });
+  live.onInfo = (info) => sendToUi('live:info', info);
   live
     .start()
     .catch((err) => sendToUi('live:error', err.message))
@@ -311,12 +502,20 @@ ipcMain.handle('live:stop', () => {
 // then redo the advice for the shown scan so it takes the repair into account.
 ipcMain.handle('repair:mark', (_e, id, note) => {
   const saved = history.load(String(id));
-  if (!saved.vin) throw new Error('This scan has no VIN, so the repair can\'t be linked to the car.');
-  history.addRepair(saved.vin, typeof note === 'string' ? note.slice(0, 200) : '');
+  const car = carOf(saved);
+  if (!car) throw new Error('This scan can\'t be linked to a car, so the repair can\'t be saved.');
+  history.addRepair(car, typeof note === 'string' ? note.slice(0, 200) : '');
   // adviceContext only counts repairs made before the scan; this one is newer.
-  saved.advice = buildAdvice(saved, { ...history.adviceContext(saved), repairs: history.repairs(saved.vin) });
+  saved.advice = buildAdvice(saved, { ...history.adviceContext(saved), repairs: history.repairs(car) });
   history.save(saved);
-  return saved;
+  return withCarName(saved);
+});
+
+// Give a car a name ("Dad's Boxster"); an empty name goes back to the default.
+ipcMain.handle('car:name', (_e, car, name) => {
+  if (typeof name !== 'string' || name.length > 200) throw new Error('Invalid name.');
+  history.nameCar(car, name);
+  return history.carNames();
 });
 
 ipcMain.handle('live:saveCsv', async (_e, samples) => {
@@ -332,7 +531,29 @@ ipcMain.handle('live:saveCsv', async (_e, samples) => {
 });
 
 ipcMain.handle('history:list', () => history.list());
-ipcMain.handle('history:load', (_e, id) => history.load(id));
+ipcMain.handle('history:load', (_e, id) => withCarName(history.load(id)));
+
+// Fault code lookup from the title bar: 'P0130', 'p0130', or a VAG number like '16684'.
+ipcMain.handle('codes:lookup', (_e, query) => {
+  const q = String(query || '').trim().toUpperCase();
+  const sae = /^[PCBU][0-3][0-9A-F]{3}$/.test(q) ? q : null;
+  const number = /^\d{4,6}$/.test(q) ? q : null;
+  if (!sae && !number) return { query: q, valid: false };
+  const k = lookup({ sae, number });
+  const fam = sae ? codeFamily(sae) : null;
+  return {
+    query: q,
+    valid: true,
+    found: Boolean(k),
+    title: k ? k.title : null,
+    severity: k ? k.severity || 'info' : null,
+    what: k ? k.what || null : null,
+    fixes: k ? k.fixes || [] : [],
+    cost: k ? k.cost || null : null,
+    sae: k && k.sae ? k.sae : sae,
+    family: fam ? { system: fam.system, group: fam.group, generic: fam.generic } : null,
+  };
+});
 ipcMain.handle('history:remove', (_e, id) => history.remove(id));
 
 ipcMain.handle('report:copy', (_e, report) => {
@@ -370,6 +591,7 @@ process.on('uncaughtException', (err) => {
 app.whenReady().then(() => {
   history = new History(path.join(app.getPath('userData'), DEMO ? 'history-demo' : 'history'));
   codingStore = new CodingStore(path.join(app.getPath('userData'), DEMO ? 'coding-demo' : 'coding'));
+  exploreStore = new ExploreStore(path.join(app.getPath('userData'), DEMO ? 'coding-demo' : 'coding', 'dev'));
   createWindow();
 });
 app.on('window-all-closed', () => {
