@@ -5,7 +5,7 @@
 // scan.js. Scans saved before carKey existed use their VIN.
 const fs = require('node:fs');
 const path = require('node:path');
-const { describe } = require('./codes');
+const { describe, lookup } = require('./codes');
 
 const faultKey = (moduleName, f) => `${moduleName}|${f.hex}`;
 
@@ -54,6 +54,54 @@ function compareReports(prev, cur) {
     return { cylinder: m.cylinder, before: before ? before.recent : null, now: m.recent };
   });
   return { previousAt: prev.finishedAt, added, gone, still, misfires };
+}
+
+// Every fault one car has had, across its saved scans (oldest first):
+//   { scans: [{ id, at, cleared }], faults: [{ key, module, label, seen, now, cameBack }] }
+// seen has one entry per scan: true, false, or null when that module wasn't
+// read in that scan (so a gap isn't mistaken for a repair).
+// An engine code can come from standard OBD in one scan and from the engine's
+// own fault memory ('P0134 5E', or VAG 15125 for P0301) in the next: that is
+// one fault, so one row.
+function timelineFaults(r) {
+  const out = new Map();
+  for (const [key, f] of allFaults(r)) {
+    const engine = f.module === r.engine.memory.name;
+    const sae = engine ? f.sae || (lookup(f) || {}).sae : null;
+    const k = sae ? `ENGINE|${sae.slice(0, 5)}` : key;
+    if (!out.has(k)) out.set(k, f);
+  }
+  return out;
+}
+
+function faultTimeline(reports) {
+  const scans = [...reports].filter((r) => r && r.engine).sort((a, b) => (a.finishedAt < b.finishedAt ? -1 : 1));
+  const maps = scans.map(timelineFaults);
+  const wasRead = (r, module, key) => {
+    if (key.startsWith('ENGINE|')) return true; // standard OBD codes are in every scan
+    if (module === r.engine.memory.name) return !r.engine.memory.error && r.engine.memory.responded !== false;
+    return (r.modules || []).some((m) => m.name === module && m.responded && !m.error);
+  };
+  const faults = [];
+  for (const key of new Set(maps.flatMap((m) => [...m.keys()]))) {
+    const f = maps.filter((m) => m.has(key)).at(-1).get(key);
+    const seen = scans.map((r, i) => (maps[i].has(key) ? true : wasRead(r, f.module, key) ? false : null));
+    const known = seen.filter((s) => s !== null);
+    faults.push({
+      key,
+      module: f.module,
+      code: f.number || f.sae,
+      label: f.description || null,
+      seen,
+      first: scans[seen.indexOf(true)].finishedAt,
+      last: scans[seen.lastIndexOf(true)].finishedAt,
+      now: known.at(-1) === true,
+      // Gone in one scan and there again in a later one.
+      cameBack: known.some((s, i) => s && known.slice(0, i).includes(true) && known[i - 1] === false),
+    });
+  }
+  faults.sort((a, b) => Number(b.now) - Number(a.now) || (a.last < b.last ? 1 : -1));
+  return { scans: scans.map((r) => ({ id: r.id, at: r.finishedAt, cleared: Boolean(r.cleared) })), faults };
 }
 
 // A short default name for a car: make and the end of its VIN, or the
@@ -154,6 +202,10 @@ class History {
     return out;
   }
 
+  timeline(car) {
+    return faultTimeline(this.reportsFor(car));
+  }
+
   // What earlier scans learned about this car's modules (used by scan()).
   carMemory(car) {
     const reports = car ? this.reportsFor(car).filter((r) => (r.coverage || 'full') === 'full') : [];
@@ -242,4 +294,4 @@ class History {
   }
 }
 
-module.exports = { History, compareReports, allFaults, carOf, defaultCarName };
+module.exports = { History, compareReports, faultTimeline, allFaults, carOf, defaultCarName };

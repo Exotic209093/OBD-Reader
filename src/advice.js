@@ -1,6 +1,7 @@
 // Turns a scan report into a prioritised, plain-English action list.
 const { lookup, codeFamily } = require('./codes');
 const { PROFILES } = require('./makes');
+const { distance } = require('./units');
 
 const RANK = { stop: 0, caution: 1, info: 2, ok: 3 };
 const PENDING = 0x04;
@@ -164,14 +165,14 @@ function readinessAdvice(monitor, engineName) {
 const RECENT_KM = 100;
 const RECENT_WARMUPS = 10;
 
-function clearedAdvice(data, monitor, engineName) {
+function clearedAdvice(data, monitor, engineName, units) {
   if (!data) return null;
   const km = data.distanceSinceClear;
   const warm = data.warmupsSinceClear;
   const recentKm = typeof km === 'number' && km < RECENT_KM;
   const recentWarm = typeof warm === 'number' && warm < RECENT_WARMUPS;
   if (!recentKm && !recentWarm) return null;
-  const since = [recentKm ? `${km} km` : null, typeof warm === 'number' ? `${warm} warm-up${warm === 1 ? '' : 's'}` : null].filter(Boolean).join(' and ');
+  const since = [recentKm ? distance(km, units) : null, typeof warm === 'number' ? `${warm} warm-up${warm === 1 ? '' : 's'}` : null].filter(Boolean).join(' and ');
   const waiting = monitor && monitor.readiness ? monitor.readiness.filter((r) => !r.complete).length : 0;
   return {
     severity: 'info',
@@ -186,7 +187,8 @@ function clearedAdvice(data, monitor, engineName) {
   };
 }
 
-// ctx (optional, from History.adviceContext): repairs and earlier scans of this car.
+// ctx (optional, from History.adviceContext): repairs and earlier scans of this
+// car, plus units ('mph' or 'km') for distances in the text.
 function buildAdvice(report, ctx = {}) {
   const items = [];
   if (!report.engine) return { overall: 'info', items };
@@ -201,7 +203,7 @@ function buildAdvice(report, ctx = {}) {
     items.push({
       severity: 'caution',
       title: 'Check engine light is on',
-      what: `The engine has a confirmed emissions-related fault.${typeof km === 'number' && km > 0 ? ` The car has been driven ${km.toLocaleString('en-GB')} km with the light on.` : ''} If the light is flashing, an active misfire is damaging the catalytic converter: pull over.`,
+      what: `The engine has a confirmed emissions-related fault.${typeof km === 'number' && km > 0 ? ` The car has been driven ${distance(km, ctx.units)} with the light on.` : ''} If the light is flashing, an active misfire is damaging the catalytic converter: pull over.`,
       fixes: ['See the faults listed below.'],
     });
   }
@@ -216,7 +218,7 @@ function buildAdvice(report, ctx = {}) {
   }
   const mf = misfireAdvice(e.misfires, engineName, ctx);
   if (mf) items.push({ ...mf, kind: 'misfire' });
-  const cleared = clearedAdvice(e.data, e.monitor, engineName);
+  const cleared = clearedAdvice(e.data, e.monitor, engineName, ctx.units);
   if (cleared) items.push(cleared);
   // The cleared-codes note already explains unfinished self-tests.
   const ready = cleared ? null : readinessAdvice(e.monitor, engineName);

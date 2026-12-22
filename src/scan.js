@@ -565,4 +565,4 @@ async function scan(adapter, onProgress = () => {}, { search = false, memory = n
   return report;
 }
 
-module.exports = { scan, init, link, connect, target, request, recorder, readSupported, readPids, carKeyFor, READ_SIDS, OBD_PROTOCOLS };
+module.exports = { scan, init, link, connect, target, request, recorder, readSupported, readPids, readVehicleInfo, carKeyFor, READ_SIDS, OBD_PROTOCOLS };

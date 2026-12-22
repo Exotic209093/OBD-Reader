@@ -21,12 +21,11 @@ scans and coding need 11-bit 500k CAN (`report.coverage`: `full` or `engine`).
 - `npm test` – node:test suite; S1 fixtures are real replies, GM/Ford/KWP/search/clear ones are synthetic;
   `test/protocols.test.js` covers K-line, KWP, J1850-style and 29-bit CAN (Boxster replies shaped on a real read)
 - `npm run scan -- COM7 [--json] [--search]` – CLI scan (`--search` = probe every address)
-- `electron scripts/snapshot.js <dir>` – demo screenshots + PDF for visual checks
+- `electron scripts/snapshot.js <dir> [scan|live|checks|more-checks|coding]` – demo screenshots + PDF for visual
+  checks; own temporary app data per run, so run the parts at the same time (under a minute in total)
 - `npm run coding -- <COM7|DEMO> <cmd>` – read-only coding dev CLI: `adapter`, `check` (run this first on a
   new car/cable), `ident`, `dids <tx> <rx> <from>-<to>`, `read <tx> <rx> <did>`, `snap <name>`, `diff <a> <b>`, `list`
 - `npm start -- --dev` – shows the hidden Dev tab (also Ctrl+Shift+D): same read-only tools in the app
-- `electron scripts/snapshot.js <dir>` – demo screenshots (dashboard for both demo cars, every view,
-  narrow window, lookup) + PDF for visual checks; look at them after any UI change
 
 - `npm run dist` – Windows installer in `dist/` (electron-builder, NSIS one-click per-user; desktop and
   Start menu shortcuts). Installs to `%LOCALAPPDATA%/Programs/obd-reader`. `npmRebuild` is off:
@@ -53,6 +52,14 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   Only `vag` is `verified`; gm/ford/hyundaiKia addresses are from public docs, not yet tried on a car
 - `src/scan.js` scan sequence, UDS/KWP/GMLAN fault readers, module search (0x600-0x7F7 after an
   ATMA listen; skips ids seen on the bus), `READ_SIDS` allowlist; `src/live.js` live PID polling
+- `src/live.js` `LiveSession` goes through `recorder()` (read-only allowlist); `plan` = what a guided check polls;
+  `info.carKey` matches a scan's. `src/recordings.js` saves each session ("Drives", `<userData>/recordings/`,
+  jsonl + summary json); `src/drive.js` trip summary, acceleration runs, alerts (`Watcher`)
+- `src/checks.js` guided checks: add one to `CHECKS` with `plan`, `steps` (`ready` returns true, a hint, or null
+  for "value missing"), `judge`; add a scenario of the same id to `src/demoEngine.js` (demo and tests use it)
+- `src/carCheck.js` buying check + MOT outlook (`report.view.buying` / `.mot`); MOT rules cite the DVSA manual:
+  the test looks at warning lamps and the exhaust, not at fault codes or readiness
+- Units: store km and km/h, convert only when showing (`src/units.js`; `speedText`/`distText` in `renderer.js`)
 - `src/clear.js` code clearing (mode 04, UDS/KWP 14, GMLAN 04) with its own `CLEAR_SIDS` allowlist
 - `src/codes.js` code knowledge base (advice text, rough UK costs); `src/advice.js` verdict logic
 - `src/history.js` saved scans (`%APPDATA%/obd-reader/history`) + comparison; `carMemory(vin)` (modules
@@ -63,7 +70,7 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   with per-request ms as a 4th column, plus `report.timings` per step)
 - `recorder().ensure()` skips AT settings already in effect; `target()` uses it, so per-module setup is cheap
 - `src/main.js` Electron main + IPC; `src/preload.js` bridge; `renderer/` UI (dark dashboard with
-  sidebar views; design rules in `docs/design.md`, tokens at the top of `renderer/styles.css`)
+  sidebar views; newer views in `drives.js`, `checks.js`, `buying.js`, which share `renderer.js`'s helpers; design rules in `docs/design.md`, tokens at the top of `renderer/styles.css`)
 - Car identity: `report.carKey` (VIN, or `car-<hash>` fingerprint without one); `history.js` groups,
   compares, names (`cars.json`) and stores repairs by it; `lastProtocol()` is the connect hint
 - Coding (design + safety rules: `docs/coding.md`; per-car findings + sources: `docs/coding-research.md`):

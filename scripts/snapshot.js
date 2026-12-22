@@ -1,19 +1,45 @@
-// Dev helper: electron scripts/snapshot.js <outDir>
-// Runs the app in demo mode and saves dash.png (S1), dash-boxster.png (K-line car), dash-narrow.png,
-// faults*.png, tests.png, info.png, clear.png, lookup.png, live*.png, history.png, console.png,
-// features*.png, dev-panel*.png (when src/explore.js exists) and report.pdf.
+// Dev helper: electron scripts/snapshot.js <outDir> [part ...]
+// Runs the app in demo mode and saves screenshots of every view, to look at after a UI change.
+// Parts (all of them, one after the other, when none is named). Each run has its own temporary
+// app data, so parts can run at the same time in separate processes:
+//   scan    dash*.png, faults*.png, tests.png, info.png, console.png, lookup.png, clear.png,
+//           buying*.png, history.png, timeline.png, print.png and report.pdf
+//   live    live*.png, dash-live.png, drives*.png
+//   checks, more-checks  checks*.png
+//   coding  features*.png, dev-panel*.png
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { app, dialog } = require('electron');
 
 // Software rendering: capturePage can fail with UnknownVizError when the GPU process is unavailable.
 app.disableHardwareAcceleration();
 
-// There is nobody to click the native "Write to car" confirm: answer yes (button 1).
+// There is nobody to click the native confirms (clear codes, write to car): answer yes (button 1).
 dialog.showMessageBox = async () => ({ response: 1 });
 
-const outDir = process.argv[process.argv.length - 1];
+const PARTS = ['scan', 'live', 'checks', 'more-checks', 'coding'];
+const args = process.argv.slice(process.argv.findIndex((a) => /snapshot\.js$/.test(a)) + 1).filter((a) => !a.startsWith('--'));
+const outDir = path.resolve(args[0]);
+const chosen = args.slice(1).length ? args.slice(1) : PARTS;
+fs.mkdirSync(outDir, { recursive: true });
 process.argv.push('--demo', '--dev');
+
+// Never the user's own (or demo) history: a throwaway folder per run.
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'obd-snapshot-'));
+app.setPath('userData', dataDir);
+// Chromium keeps its cache files open until the very end, so a small process of its own
+// deletes the folder once this one has gone. It tries again after any error, for 30 s:
+// rmSync's own maxRetries only covers some of them.
+app.on('quit', () => {
+  const remove = `const fs = require('node:fs'); let n = 0;
+    const go = () => { try { fs.rmSync(process.argv[1], { recursive: true, force: true }); } catch { if (++n < 120) setTimeout(go, 250); } };
+    go();`;
+  spawn(process.execPath, ['-e', remove, dataDir], {
+    detached: true, stdio: 'ignore', windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+  }).unref();
+});
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -24,181 +50,228 @@ app.on('browser-window-created', (_e, win) => {
     const message = e.message ?? old[1];
     if (level === 'error' || level === 3) console.error(`renderer error: ${message}`);
   });
-  win.webContents.once('did-finish-load', async () => {
-    win.show();
-    const js = (code) => win.webContents.executeJavaScript(code);
-    // Waits until a scan has finished (the Scan button re-enables).
-    const settle = async () => {
-      for (let i = 0; i < 120 && (await js("document.getElementById('scan').disabled")); i++) await wait(250);
-      await wait(900); // lamps settle left to right
-    };
-    const view = async (name) => {
-      await js(`document.querySelector('[data-view=${name}]').click(); document.querySelector('main').scrollTop = 0`);
-      await wait(300);
-    };
-    const pick = (port) => js(`document.getElementById('port').value = '${port}'`);
-    const shot = async (name, maxHeight = 2400) => {
-      // The main area scrolls inside the window: size the window to its content.
-      const height = await js("(() => { const m = document.querySelector('main'); return m.getBoundingClientRect().top + m.scrollHeight; })()");
-      win.setContentSize(1280, Math.round(Math.max(860, Math.min(height + 10, maxHeight))));
-      await wait(400);
-      fs.writeFileSync(path.join(outDir, name), (await win.webContents.capturePage()).toPNG());
-    };
-    try {
-      await wait(500);
+
+  const js = (code) => win.webContents.executeJavaScript(code);
+  const click = (selector) => js(`document.querySelector(${JSON.stringify(selector)}).click()`);
+  const until = async (expr, timeout = 30000) => {
+    const end = Date.now() + timeout;
+    while (Date.now() < end) {
+      if (await js(expr)) return;
+      await wait(100);
+    }
+    throw new Error(`timed out waiting for: ${expr}`);
+  };
+  const view = async (name) => {
+    await js(`document.querySelector('[data-view=${name}]').click(); document.querySelector('main').scrollTop = 0`);
+    await wait(300);
+  };
+  const pick = (port) => js(`document.getElementById('port').value = '${port}'`);
+  const save = async (name) => fs.writeFileSync(path.join(outDir, name), (await win.webContents.capturePage()).toPNG());
+  const shot = async (name, maxHeight = 2400) => {
+    // The main area scrolls inside the window: size the window to its content.
+    const height = await js("(() => { const m = document.querySelector('main'); return m.getBoundingClientRect().top + m.scrollHeight; })()");
+    win.setContentSize(1280, Math.round(Math.max(860, Math.min(height + 10, maxHeight))));
+    await wait(400);
+    await save(name);
+  };
+  const sized = async (name, width, height) => {
+    win.setContentSize(width, height);
+    await wait(400);
+    await save(name);
+  };
+  const scanCar = async (port) => {
+    await pick(port);
+    await click('#scan');
+    await until("!document.getElementById('scan').disabled", 60000);
+    await wait(900); // lamps settle left to right
+  };
+  const stopLive = async () => {
+    await js('window.obd.liveStop()');
+    await until("!document.getElementById('scan').disabled");
+    await wait(200);
+  };
+
+  // Runs one guided check from its card to its result.
+  const check = async (name, card, port, midway) => {
+    await pick(port);
+    await click(`#check-list .check-card:nth-child(${card}) .check-start`);
+    await until("!document.getElementById('check-run').hidden");
+    if (midway) {
+      await wait(midway);
+      await shot(`checks-${name}-running.png`);
+    }
+    await until("document.getElementById('check-run').hidden && !document.getElementById('check-result').hidden", 60000);
+    await wait(300);
+    await shot(`checks-${name}.png`);
+  };
+
+  const run = {
+    async scan() {
       // The K-line car first, so the S1 report stays on screen for the rest.
-      await pick('DEMO-KLINE');
-      await js("document.getElementById('scan').click()");
-      await settle();
+      await scanCar('DEMO-KLINE');
       await shot('dash-boxster.png');
       await view('faults');
       await shot('faults-boxster.png');
+      await view('buying');
+      await shot('buying-boxster.png');
       await view('dash');
-      win.setContentSize(800, 1500);
-      await wait(400);
-      fs.writeFileSync(path.join(outDir, 'dash-narrow.png'), (await win.webContents.capturePage()).toPNG());
+      await sized('dash-narrow.png', 780, 1500);
 
-      await pick('DEMO');
-      await js("document.getElementById('scan').click()");
-      await settle();
+      await scanCar('DEMO');
       await shot('dash.png');
-      await view('faults');
-      await shot('faults.png');
-      await view('tests');
-      await shot('tests.png');
-      await view('info');
-      await shot('info.png');
-      await view('console');
-      await shot('console.png');
+      for (const name of ['faults', 'tests', 'info', 'buying', 'console']) {
+        await view(name);
+        await shot(`${name}.png`);
+      }
+      await view('buying');
+      await sized('buying-narrow.png', 780, 1200);
       await view('dash');
       await js("document.getElementById('lookup').value = 'P0420'; document.getElementById('lookup-form').requestSubmit()");
-      await wait(400);
-      win.setContentSize(1280, 860);
-      await wait(300);
-      fs.writeFileSync(path.join(outDir, 'lookup.png'), (await win.webContents.capturePage()).toPNG());
+      await sized('lookup.png', 1280, 860);
       await js("document.getElementById('lookup-result').hidden = true");
       await view('faults');
-      await js("document.getElementById('clear-open').click()");
+      await click('#clear-open');
       await wait(200);
-      fs.writeFileSync(path.join(outDir, 'clear.png'), (await win.webContents.capturePage()).toPNG());
-      await js("document.getElementById('clear-cancel').click()");
+      await save('clear.png');
 
       await js("document.body.classList.add('printing')");
       fs.writeFileSync(path.join(outDir, 'report.pdf'), await win.webContents.printToPDF({ printBackground: true, pageSize: 'A4' }));
       await shot('print.png');
       await js("document.body.classList.remove('printing')");
 
-      await view('live');
-      await js("document.getElementById('live-toggle').click()");
-      await wait(6000);
-      await shot('live.png');
-      await view('dash');
-      await wait(1500);
-      await shot('dash-live.png');
-      await js("document.getElementById('dash-live').click()");
-      await wait(500);
+      // Clear (the demo car's faults come straight back), so the timeline has a cleared scan.
+      await click('#clear-run');
+      await until("!document.getElementById('scan').disabled", 60000);
+      await wait(1100); // demo scans are instant: give each its own second in the timeline
+      await scanCar('DEMO');
+      await view('history');
+      await until("document.querySelector('.timeline-box')");
+      await shot('history.png');
+      await js("(() => { const d = document.querySelector('.timeline-box'); d.open = true; })()");
+      await until("document.querySelector('.timeline')");
+      await shot('timeline.png');
+    },
 
+    async live() {
       await pick('DEMO-KLINE');
       await view('live');
-      await js("document.getElementById('live-toggle').click()");
-      await wait(8000);
+      await click('#live-toggle');
+      await wait(7000);
       await shot('live-boxster.png');
-      await js("document.getElementById('live-toggle').click()");
-      await wait(800);
+      await stopLive();
+
       await pick('DEMO');
+      await click('#live-toggle');
+      await wait(17000); // long enough for the demo drive's hard pull
+      await shot('live.png');
+      await view('dash');
+      await wait(5000);
+      await shot('dash-live.png');
+      await stopLive();
 
-      await js("document.querySelector('[data-view=history]').click()");
-      await wait(500);
-      await shot('history.png');
+      await view('drives');
+      await until("document.querySelectorAll('#drive-list tbody tr').length === 2");
+      await shot('drives.png');
+      await click('#drive-list tbody tr button');
+      await until("document.getElementById('drive-time')");
+      await js("(() => { const s = document.getElementById('drive-time'); s.value = Math.round(s.max * 0.7); s.dispatchEvent(new Event('input')); })()");
+      await wait(200);
+      await shot('drives-open.png');
+      await sized('drives-narrow.png', 780, 1200);
+    },
 
+    async checks() {
+      await pick('DEMO');
+      await view('checks');
+      await until("document.querySelector('.check-card')");
+      await shot('checks.png');
+      await check('battery', 1, 'DEMO', 5500);
+      await sized('checks-narrow.png', 780, 1200);
+    },
+
+    async 'more-checks'() {
+      await view('checks');
+      await until("document.querySelector('.check-card')");
+      await check('mixture', 3, 'DEMO-KLINE');
+      await check('acceleration', 6, 'DEMO');
+    },
+
+    async coding() {
       // Features tab: before reading, after a demo read, then one pending change under Review.
-      await js("document.querySelector('[data-view=features]').click()");
-      await wait(300);
+      await pick('DEMO');
+      await view('features');
       await shot('features-intro.png');
-      await js("document.getElementById('coding-read').click()");
-      await wait(3000);
+      await click('#coding-read');
+      await until("document.querySelector('#coding-list input[type=checkbox]') && !document.getElementById('coding-read').disabled");
       await shot('features.png');
-      const toggled = await js("(() => { const c = document.querySelector('#coding-list input[type=checkbox]:not(:disabled)'); if (!c) return false; c.click(); return true; })()");
-      if (toggled) {
-        await js("document.getElementById('coding-review-btn').click()");
-        await wait(300);
-        await shot('features-review.png');
-        // Write it (demo car): the native confirm is answered "yes" here, then show results and backups.
-        await js("document.getElementById('coding-write').click()");
-        await wait(3000);
-        await shot('features-written.png');
-        await js("document.getElementById('coding-backups-btn').click()");
-        await wait(500);
-        await shot('features-backups.png');
-        win.setContentSize(780, 1400);
-        await wait(400);
-        fs.writeFileSync(path.join(outDir, 'features-narrow.png'), (await win.webContents.capturePage()).toPNG());
-        win.setContentSize(1140, 860);
-      } else {
-        console.error('Features: no enabled switch found, skipped features-review.png');
-      }
+      const toggle = "(() => { const c = document.querySelector('#coding-list input[type=checkbox]:not(:disabled)'); if (!c) return false; c.click(); return true; })()";
+      if (!(await js(toggle))) throw new Error('Features: no enabled switch found');
+      await click('#coding-review-btn');
+      await wait(300);
+      await shot('features-review.png');
+      const written = "!document.getElementById('coding-results').hidden && !document.getElementById('coding-read').disabled";
+      await click('#coding-write');
+      await until(written);
+      await wait(300);
+      await shot('features-written.png');
+      await click('#coding-backups-btn');
+      await wait(500);
+      await shot('features-backups.png');
+      await sized('features-narrow.png', 780, 1400);
 
-      // Developer panel (needs src/explore.js): adapter, first-car check, a sweep, then a find-a-setting diff.
-      let hasExplore = true;
+      // Developer panel: adapter, first-car check, a sweep, then a find-a-setting diff.
+      const idle = "!document.getElementById('dev-adapter-btn').disabled";
+      win.setContentSize(1140, 860);
+      await view('dev');
+      await click('#dev-adapter-btn');
+      await until(`${idle} && document.querySelector('#dev-adapter-out .card')`);
+      await click('#dev-check-btn');
+      await until(`${idle} && document.querySelector('#dev-check-out .dev-checks')`);
+      await js("(() => { const set = (id, v) => { document.getElementById(id).value = v; }; set('dev-sweep-tx', '70E'); set('dev-sweep-rx', '778'); set('dev-sweep-from', '0000'); set('dev-sweep-to', '00FF'); })()");
+      await click('#dev-sweep-btn');
+      await until(`${idle} && document.querySelector('#dev-sweep-out .dev-table, #dev-sweep-out .note')`, 60000);
+
+      // Find a setting: snapshot A, change a setting through the Features tab, snapshot B, compare.
+      await click('#dev-snap-a');
+      await until(`${idle} && document.getElementById('dev-snap-a-info').textContent`);
+      await view('features');
+      await click('#coding-read');
+      await wait(300);
+      await until("!document.getElementById('coding-read').disabled");
+      if (!(await js(toggle))) console.error('Developer panel: no enabled coding switch, the diff will be empty');
+      await click('#coding-write');
+      await wait(300);
+      await until("!document.getElementById('coding-read').disabled");
+      await view('dev');
+      await click('#dev-snap-b');
+      await until(`${idle} && document.getElementById('dev-snap-b-info').textContent`);
+      await click('#dev-compare');
+      await until("document.querySelector('#dev-diff-out .dev-table, #dev-diff-out .none')");
+      await js("(() => { const b = [...document.querySelectorAll('#dev-diff-out button')][0]; if (b) b.click(); })()");
+      await wait(200);
+      await js("(() => { const i = document.querySelector('.dev-in-name'); if (i) { i.value = 'Coming home'; document.querySelector('.dev-detail .primary').click(); } })()");
+      await wait(600);
+      await click('#dev-saved-refresh');
+      await wait(400);
+      await shot('dev-panel.png', 5000); // tall, so the saved-results section is in the shot
+      await sized('dev-panel-narrow.png', 780, 1400);
+      await js("document.getElementById('dev-saved-out').scrollIntoView()");
+      await wait(300);
+      await save('dev-panel-narrow-saved.png');
+    },
+  };
+
+  win.webContents.once('did-finish-load', async () => {
+    win.show();
+    await wait(500);
+    for (const part of chosen) {
       try {
-        require.resolve('../src/explore');
-      } catch {
-        hasExplore = false;
-        console.error('Developer panel: src/explore.js missing, skipped dev-panel.png');
+        if (!run[part]) throw new Error(`unknown part (use ${PARTS.join(', ')})`);
+        await run[part]();
+      } catch (err) {
+        process.exitCode = 1;
+        console.error(`${part}: ${(err && err.stack) || err}`);
       }
-      if (hasExplore) {
-        const until = async (expr, timeout = 20000) => {
-          const end = Date.now() + timeout;
-          while (Date.now() < end) {
-            if (await js(expr)) return true;
-            await wait(150);
-          }
-          throw new Error(`timed out waiting for: ${expr}`);
-        };
-        const click = (id) => js(`document.getElementById('${id}').click()`);
-        const idle = "!document.getElementById('dev-adapter-btn').disabled";
-        win.setContentSize(1140, 860);
-        await js("document.querySelector('[data-view=dev]').click()");
-        await wait(300);
-        await click('dev-adapter-btn');
-        await until(`${idle} && document.querySelector('#dev-adapter-out .card')`);
-        await click('dev-check-btn');
-        await until(`${idle} && document.querySelector('#dev-check-out .dev-checks')`);
-        await js("(() => { const set = (id, v) => { document.getElementById(id).value = v; }; set('dev-sweep-tx', '70E'); set('dev-sweep-rx', '778'); set('dev-sweep-from', '0000'); set('dev-sweep-to', '00FF'); })()");
-        await click('dev-sweep-btn');
-        await until(`${idle} && document.querySelector('#dev-sweep-out .dev-table, #dev-sweep-out .note')`, 60000);
-
-        // Find a setting: snapshot A, change a setting through the Features tab, snapshot B, compare.
-        await click('dev-snap-a');
-        await until(`${idle} && document.getElementById('dev-snap-a-info').textContent`);
-        await js("document.querySelector('[data-view=features]').click()");
-        await js("document.getElementById('coding-read').click()");
-        await wait(3000);
-        const changed = await js("(() => { const c = document.querySelector('#coding-list input[type=checkbox]:not(:disabled)'); if (!c) return false; c.click(); document.getElementById('coding-write').click(); return true; })()");
-        await wait(3000);
-        if (!changed) console.error('Developer panel: no enabled coding switch, the diff will be empty');
-        await js("document.querySelector('[data-view=dev]').click()");
-        await click('dev-snap-b');
-        await until(`${idle} && document.getElementById('dev-snap-b-info').textContent`);
-        await click('dev-compare');
-        await until("document.querySelector('#dev-diff-out .dev-table, #dev-diff-out .none')");
-        await js("(() => { const b = [...document.querySelectorAll('#dev-diff-out button')][0]; if (b) b.click(); })()");
-        await wait(200);
-        await js("(() => { const i = document.querySelector('.dev-in-name'); if (i) { i.value = 'Coming home'; document.querySelector('.dev-detail .primary').click(); } })()");
-        await wait(600);
-        await click('dev-saved-refresh');
-        await wait(400);
-        await shot('dev-panel.png', 5000); // tall, so the saved-results section is in the shot
-        win.setContentSize(780, 1400);
-        await wait(400);
-        fs.writeFileSync(path.join(outDir, 'dev-panel-narrow.png'), (await win.webContents.capturePage()).toPNG());
-        await js("document.getElementById('dev-saved-out').scrollIntoView()");
-        await wait(300);
-        fs.writeFileSync(path.join(outDir, 'dev-panel-narrow-saved.png'), (await win.webContents.capturePage()).toPNG());
-        win.setContentSize(1140, 860);
-      }
-    } catch (err) {
-      console.error(err && err.stack || err);
     }
     app.quit();
   });

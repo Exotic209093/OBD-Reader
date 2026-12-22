@@ -17,7 +17,7 @@
       <form id="lookup-form" class="lookup" role="search" autocomplete="off">
         <label for="lookup" class="visually-hidden">Look up a fault code</label>
         <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="m13 13 4.5 4.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        <input id="lookup" type="search" placeholder="Look up a fault code, for example P0130" maxlength="12" spellcheck="false" />
+        <input id="lookup" type="search" placeholder="Look up a code, e.g. P0130" maxlength="12" spellcheck="false" />
         <div id="lookup-result" class="lookup-result" hidden></div>
       </form>
       <span id="mode-tag" class="tag" title="Scans never change anything. Codes are only cleared when you press Clear codes and confirm.">Read-only</span>
@@ -63,9 +63,12 @@
         <ul role="tablist" aria-orientation="vertical">
           <li><button class="tab active" data-view="dash" role="tab" aria-selected="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 14a6.5 6.5 0 1 1 13 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="m10 14 3.2-4.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>Dashboard</button></li>
           <li><button class="tab" data-view="live" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2.5 11h3l2-5 3.5 9 2-4h4.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Live data</button></li>
+          <li><button class="tab" data-view="checks" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.5H5v12h10v-12h-2M7.5 3h5v3h-5zM7.5 11.5l1.8 1.8 3.2-3.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Guided checks</button></li>
+          <li><button class="tab" data-view="drives" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 17 8.5 3M15 17 11.5 3M10 4.5v2M10 9v2M10 13.5v2.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Drives</button></li>
           <li><button class="tab" data-view="faults" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3 2.8 16h14.4z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M10 8v3.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="10" cy="13.7" r="1" fill="currentColor"/></svg>Fault codes<span id="nav-faults" class="count" hidden></span></button></li>
           <li><button class="tab" data-view="tests" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3 7 2 2 3.5-4M3 14l2 2 3.5-4M11 7h6M11 14h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Self-tests</button></li>
           <li><button class="tab" data-view="info" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M10 9v5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="10" cy="6.4" r="1" fill="currentColor"/></svg>Car details</button></li>
+          <li><button class="tab" data-view="buying" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 9.5V3.5h6l8 8-6 6zM6.5 6.8v.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Buying check</button></li>
           <li><button class="tab" data-view="history" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10a6.5 6.5 0 1 0 2-4.7M3.2 3.5v3.3h3.3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><path d="M10 6.5V10l2.5 1.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>History</button></li>
           <li><button class="tab" data-view="features" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h9M15 6h2M3 14h2M8 14h9" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="13.5" cy="6" r="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="6.5" cy="14" r="1.8" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>Features</button></li>
           <li><button class="tab" data-view="console" role="tab" aria-selected="false"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="4" width="15" height="12" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="m5.5 8 2.5 2-2.5 2M10 12.5h4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>Console</button></li>
@@ -202,13 +205,22 @@
           <header class="view-head">
             <h2 class="view-title">Live data</h2>
             <div class="actions">
+              <label class="check" for="units">Speed in
+                <select id="units">
+                  <option value="mph">mph</option>
+                  <option value="km">km/h</option>
+                </select>
+              </label>
+              <button id="live-open" hidden>Open this drive</button>
               <button id="live-csv" hidden>Save CSV</button>
               <button id="live-reset">Reset highest</button>
               <button id="live-toggle" class="start">Start</button>
             </div>
           </header>
-          <p id="live-meta" class="sub">Start the engine, then press Start. Have a passenger watch the screen, not the driver.</p>
+          <p id="live-meta" class="sub">Start the engine, then press Start. Every session is saved to Drives. Have a passenger watch the screen, not the driver.</p>
           <p id="live-status" class="status" role="status" aria-live="polite">Not connected.</p>
+
+          <ul id="live-alerts" class="events" role="log" aria-label="Alerts" hidden></ul>
 
           <div class="dials" id="live-dials"></div>
           <div id="gauges" class="gauges"></div>
@@ -235,6 +247,76 @@
             <p class="sub">The count goes up when a cylinder misfires. Only on CAN cars.</p>
             <div id="live-misfires" class="live-misfires"></div>
           </section>
+        </section>
+
+        <!-- GUIDED CHECKS -->
+        <section id="view-checks" class="view" hidden>
+          <header class="view-head"><h2 class="view-title">Guided checks</h2></header>
+          <p class="sub">Each check tells you what to do, watches the engine while you do it, then explains the result. They only read from the car. If the car is moving, a passenger works the laptop.</p>
+          <p id="check-status" class="status" role="status" aria-live="polite"></p>
+
+          <section id="check-run" class="panel check-run" hidden>
+            <header class="panel-head">
+              <h2 id="check-title"></h2>
+              <div class="actions">
+                <button id="check-skip" class="small">Skip this step</button>
+                <button id="check-stop" class="small">Stop</button>
+              </div>
+            </header>
+            <ol id="check-steps" class="steps"></ol>
+            <p id="check-how" class="check-how" aria-live="polite"></p>
+            <div id="check-bar" class="track" role="progressbar" aria-label="This step" aria-valuemin="0" aria-valuemax="100"><div class="fill"></div></div>
+            <p id="check-hint" class="check-hint"></p>
+            <dl id="check-readings" class="check-readings"></dl>
+          </section>
+
+          <section id="check-result" class="panel" hidden></section>
+          <div id="check-list" class="check-list"></div>
+        </section>
+
+        <!-- DRIVES -->
+        <section id="view-drives" class="view" hidden>
+          <header class="view-head"><h2 class="view-title">Drives</h2></header>
+          <p class="sub">Every live session and finished check, saved on this computer.</p>
+          <p id="drives-status" class="status" role="status" aria-live="polite"></p>
+          <div id="drive-open" class="drive-open" hidden></div>
+          <section id="drive-list" class="panel"></section>
+        </section>
+
+        <!-- BUYING CHECK -->
+        <section id="view-buying" class="view" hidden>
+          <header class="view-head">
+            <h2 class="view-title">Buying check</h2>
+            <div class="actions"><button id="buying-copy" hidden>Copy questions</button></div>
+          </header>
+          <p class="sub">Looking at a used car, or booking an MOT? This reads the scan with that in mind.</p>
+          <div id="no-report-buying" class="empty-note">Scan the car first. Ask the seller before you plug anything in.</div>
+          <div id="buying-part" class="report-part" hidden>
+            <section class="panel">
+              <p id="buying-verdict" class="verdict"></p>
+              <div id="buying-items"></div>
+            </section>
+            <section id="buying-ask" class="panel">
+              <header class="panel-head"><h2>Ask the seller</h2></header>
+              <ul id="buying-questions"></ul>
+            </section>
+            <section class="panel">
+              <header class="panel-head"><h2>MOT outlook</h2></header>
+              <p id="mot-verdict" class="verdict"></p>
+              <div id="mot-items"></div>
+              <p class="sub mot-note">Only what the car's computers know. Tyres, brakes, lights, rust and suspension fail far more cars than electronics do.</p>
+            </section>
+            <section class="panel">
+              <header class="panel-head"><h2>What a scan can't tell you</h2></header>
+              <ul>
+                <li>Look up the car's MOT history on gov.uk. It is free and shows the mileage at every test.</li>
+                <li>Pay for a history check for outstanding finance, theft and write-offs.</li>
+                <li>Start it from cold yourself. A warm engine at the viewing can hide a bad start.</li>
+                <li>Before the test drive, while it is parked, run <strong>Battery and charging</strong><span id="buying-misfires"> and <strong>Misfires</strong></span> from Guided checks.</li>
+                <li>Scan again after the drive. A fault that was just cleared often comes back within a few miles.</li>
+              </ul>
+            </section>
+          </div>
         </section>
 
         <!-- HISTORY -->
@@ -389,5 +471,8 @@
     </div>
 
     <script src="renderer.js"></script>
+    <script src="drives.js"></script>
+    <script src="checks.js"></script>
+    <script src="buying.js"></script>
   </body>
 </html>

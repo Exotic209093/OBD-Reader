@@ -14,12 +14,28 @@ contextBridge.exposeInMainWorld('obd', {
   onLog: subscribe('scan:log'),
   onAppError: subscribe('app:error'),
 
-  liveStart: (portPath) => ipcRenderer.invoke('live:start', portPath),
+  // options.check: run a guided check (its id) instead of a plain live session.
+  liveStart: (portPath, options) => ipcRenderer.invoke('live:start', portPath, options),
   liveStop: () => ipcRenderer.invoke('live:stop'),
   onLiveData: subscribe('live:data'),
   onLiveError: subscribe('live:error'),
   onLiveStopped: subscribe('live:stopped'),
   onLiveInfo: subscribe('live:info'),
+  onLiveAlert: subscribe('live:alert'),
+
+  // Guided checks: a live session that steps through a test.
+  checks: () => ipcRenderer.invoke('checks:list'),
+  checkSkip: () => ipcRenderer.invoke('check:skip'),
+  onCheckState: subscribe('check:state'),
+
+  // Recorded live sessions and checks ("Drives").
+  recordings: () => ipcRenderer.invoke('recordings:list'),
+  recording: (id) => ipcRenderer.invoke('recordings:load', id),
+  removeRecording: (id) => ipcRenderer.invoke('recordings:remove', id),
+  saveRecordingCsv: (id) => ipcRenderer.invoke('recordings:saveCsv', id),
+
+  settings: () => ipcRenderer.invoke('settings:get'),
+  setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value),
 
   // Coding (writes to the car). Progress arrives on the same channel as scans (onProgress).
   codingPlatforms: () => ipcRenderer.invoke('coding:platforms'),
@@ -42,7 +58,8 @@ contextBridge.exposeInMainWorld('obd', {
   devCancel: () => ipcRenderer.invoke('dev:cancel'),
   devCopy: (text) => ipcRenderer.invoke('dev:copy', text),
 
-  historyList:() => ipcRenderer.invoke('history:list'),
+  faultTimeline: (car) => ipcRenderer.invoke('history:timeline', car),
+  historyList: () => ipcRenderer.invoke('history:list'),
   historyLoad: (id) => ipcRenderer.invoke('history:load', id),
   lookupCode: (query) => ipcRenderer.invoke('codes:lookup', query),
   historyRemove: (id) => ipcRenderer.invoke('history:remove', id),
