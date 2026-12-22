@@ -24,8 +24,14 @@ const svg = (markup) => {
 
 let currentReport = null;
 let currentView = 'dash';
+let knownCar = null; // key of the car last scanned, opened or connected to
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+// Hooks for the views in their own files (drives.js, checks.js, buying.js).
+const onView = {}; // view name -> run when it opens
+const onReport = []; // run with every report shown
+const onUnits = []; // run when mph / km/h changes
 
 // ---------- shared ----------
 
@@ -36,6 +42,14 @@ function setStatus(id, text, isError = false) {
 
 const cleanError = (err) => err.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 const plural = (n, word, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+
+// Speeds and distances arrive in km/h and km; these show them in the chosen units.
+let units = 'km';
+const KM_PER_MILE = 1.609344;
+const toUnit = (km) => (units === 'mph' ? km / KM_PER_MILE : km);
+const speedText = (kmh) => `${Math.round(toUnit(kmh))} ${units === 'mph' ? 'mph' : 'km/h'}`;
+const distText = (km, dp = 0) => `${toUnit(km).toLocaleString('en-GB', { minimumFractionDigits: dp, maximumFractionDigits: dp })} ${units === 'mph' ? 'miles' : 'km'}`;
+const economyText = (km, litres) => (units === 'mph' ? `${Math.round(toUnit(km) / (litres / 4.54609))} mpg` : `${((litres / km) * 100).toFixed(1)} l/100 km`);
 const when = (iso) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 let portKey = '';
@@ -73,6 +87,7 @@ function showView(name) {
   }
   for (const v of document.querySelectorAll('.view')) v.hidden = v.id !== `view-${name}`;
   if (name === 'history') renderHistory();
+  if (onView[name]) onView[name]();
   // Only the Features tab can write to the car; say so in the header.
   const writing = name === 'features';
   const tag = $('mode-tag');
@@ -243,7 +258,7 @@ function renderStrip(r) {
   fill($('code-facts'),
     ...facts([
       mil === null ? 'Engine light not reported' : { text: `Engine light ${mil ? 'on' : 'off'}`, tone: mil ? 'bad' : '' },
-      { text: `Stored codes ${stored}`, tone: stored ? 'warn' : '' },
+      { text: `Stored engine codes ${stored}`, tone: stored ? 'warn' : '' },
       { text: `Pending ${pending}`, tone: pending ? 'warn' : '' },
       ready.length ? { text: `Self-tests ${done} of ${ready.length} done`, tone: done < ready.length ? 'warn' : '' } : null,
     ]),
@@ -352,7 +367,7 @@ const arcPath = (r, a0, a1) => {
 
 const DIALS = [
   { key: 'rpm', label: 'Engine speed', unit: 'rpm', max: 8000, minor: 500, major: 1000, label1k: true, red: 6500, fmt: (v) => Math.round(v).toLocaleString('en-GB'), idle: (v) => (v > 0 ? null : 'engine off') },
-  { key: 'speed', label: 'Road speed', unit: 'km/h', max: 240, minor: 10, major: 40, fmt: (v) => String(Math.round(v)), idle: (v) => (v > 0 ? null : 'stopped') },
+  { key: 'speed', label: 'Road speed', unit: 'km/h', max: 240, minor: 10, major: 40, conv: (v) => toUnit(v), fmt: (v) => String(Math.round(v)), idle: (v) => (v > 0 ? null : 'stopped') },
   { key: 'load', label: 'Engine load', unit: '%', max: 100, minor: 5, major: 25, fmt: (v) => String(Math.round(v)), idle: () => null },
 ];
 
@@ -392,6 +407,7 @@ function buildDial(d) {
   const fig = el('figure', { class: 'dial idle' }, s, el('figcaption', {}, d.label));
   const set = (v) => {
     const has = typeof v === 'number';
+    if (has && d.conv) v = d.conv(v);
     fig.classList.toggle('idle', !has || !(v > 0));
     arc.setAttribute('stroke-dashoffset', has ? String(100 - (Math.min(Math.max(v, 0), d.max) / d.max) * 100) : '100');
     if (has && d.red) arc.style.stroke = v >= d.red ? 'var(--red)' : '';
@@ -412,6 +428,29 @@ function buildDials() {
       return fig;
     });
     fill($(box), ...figs);
+  }
+}
+
+// Miles or kilometres everywhere on the page: dials, gauges and texts.
+function applyUnits(u) {
+  units = u;
+  $('units').value = u;
+  Object.assign(DIALS.find((d) => d.key === 'speed'), u === 'mph' ? { unit: 'mph', max: 160, minor: 10, major: 20 } : { unit: 'km/h', max: 240, minor: 10, major: 40 });
+  GAUGES.find((g) => g.key === 'speed').unit = u === 'mph' ? 'mph' : 'km/h';
+  buildDials();
+  setDials('dash', dash.values);
+  setDials('live', liveState.samples.length ? liveState.samples.at(-1).values : {});
+  buildGauges(); // the next reading fills them in again
+  for (const fn of onUnits) fn();
+}
+
+async function changeUnits() {
+  try {
+    applyUnits((await window.obd.setSetting('units', $('units').value)).units);
+    // The main process writes some of a report's text; fetch it again.
+    if (currentReport && currentReport.id) showReport(await window.obd.historyLoad(currentReport.id), currentReport.fromHistory);
+  } catch (err) {
+    setStatus('live-status', cleanError(err), true);
   }
 }
 
@@ -525,7 +564,7 @@ function faultTable(faults, withWhen) {
       codeCell(f),
       el('td', {}, f.description || el('span', { class: 'sub' }, `Not in this app's list yet (raw ${f.hex})`)),
       el('td', {}, chips(f.flags)),
-      withWhen ? el('td', {}, f.time || '–', f.mileageKm ? el('div', { class: 'sub' }, `${f.mileageKm.toLocaleString('en-GB')} km`) : null) : null,
+      withWhen ? el('td', {}, f.time || '–', f.mileageKm ? el('div', { class: 'sub' }, distText(f.mileageKm)) : null) : null,
     ),
   );
   return el('table', {}, el('thead', {}, head), el('tbody', {}, rows));
@@ -679,7 +718,7 @@ function renderMisfires(e) {
 
 const FREEZE_FIELDS = [
   ['rpm', 'Engine speed', (v) => `${Math.round(v)} rpm`],
-  ['speed', 'Road speed', (v) => `${v} km/h`],
+  ['speed', 'Road speed', (v) => speedText(v)],
   ['load', 'Engine load', (v) => `${Math.round(v)} %`],
   ['throttle', 'Throttle', (v) => `${Math.round(v)} %`],
   ['map', 'Manifold pressure', (v) => `${v} kPa`],
@@ -748,6 +787,7 @@ function renderAbout(r) {
 
 function showReport(report, fromHistory = false) {
   currentReport = { ...report, fromHistory };
+  knownCar = report.carKey || report.vin || null;
   $('report-title').textContent = `${fromHistory ? 'Saved scan from' : 'Scanned'} ${when(report.finishedAt)}`;
   renderCluster(report);
   renderAdvice(report.advice);
@@ -757,6 +797,7 @@ function showReport(report, fromHistory = false) {
   renderModules(report);
   renderAbout(report);
   renderCleared(report.cleared, report.comparison);
+  for (const fn of onReport) fn(currentReport);
   for (const part of document.querySelectorAll('.report-part')) part.hidden = false;
   for (const id of ['no-report-faults', 'no-report-tests', 'no-report-info']) $(id).hidden = true;
   for (const id of ['copy', 'save-txt', 'save-pdf']) $(id).hidden = false;
@@ -1006,7 +1047,52 @@ function carBlock(car, scans) {
         }),
       ),
     ),
+    car && scans.length > 1 ? timelineBlock(car) : null,
   );
+}
+
+// ---- fault timeline: one row per fault, one column per scan ----
+
+const TIMELINE_SCANS = 14; // newest columns shown
+const SEEN = [['seen', 'stored'], ['gone', 'not there'], ['unread', 'not read']];
+
+function timelineTable({ scans, faults }) {
+  if (!faults.length) return el('p', { class: 'sub' }, 'No faults in any saved scan of this car.');
+  const from = Math.max(0, scans.length - TIMELINE_SCANS);
+  const cols = scans.slice(from);
+  const cell = (s, i) => {
+    const [cls, word] = SEEN[s === null ? 2 : s ? 0 : 1];
+    return el('td', { class: cols[i].cleared ? 'after-clear' : '' }, el('span', { class: `dot ${cls}`, title: `${when(cols[i].at)}: ${word}` }, el('span', { class: 'visually-hidden' }, word)));
+  };
+  const day = (iso) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  // The time goes under the date; with seconds only if two scans share a minute.
+  const minute = (iso) => iso.slice(0, 16);
+  const close = new Set(cols.map((s) => minute(s.at))).size < cols.length;
+  const time = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', ...(close ? { second: '2-digit' } : {}) });
+  return el('div', {},
+    el('div', { class: 'timeline-scroll' },
+      el('table', { class: 'timeline' },
+        el('thead', {}, el('tr', {}, el('th', {}, 'Fault'), cols.map((s) => el('th', { class: s.cleared ? 'after-clear' : '', title: `${when(s.at)}${s.cleared ? ', after clearing the codes' : ''}` }, day(s.at), el('div', { class: 'at' }, time(s.at)))), el('th', {}, 'Now'))),
+        el('tbody', {}, faults.map((f) => el('tr', {},
+          el('td', {}, el('span', { class: 'code' }, f.code), el('div', { class: 'sub' }, [f.label, f.module].filter(Boolean).join(', '))),
+          f.seen.slice(from).map(cell),
+          el('td', {}, f.now ? el('span', { class: 'chip pending' }, f.cameBack ? 'came back' : 'stored') : el('span', { class: 'chip done' }, 'gone'))))))),
+    el('p', { class: 'timeline-key sub' }, SEEN.map(([cls, word]) => el('span', {}, el('span', { class: `dot ${cls}` }), word)), cols.some((s) => s.cleared) ? el('span', {}, el('span', { class: 'clear-line' }), 'codes cleared just before this scan') : null),
+  );
+}
+
+function timelineBlock(car) {
+  const body = el('div', {});
+  const box = el('details', { class: 'timeline-box' }, el('summary', {}, 'Fault timeline'), body);
+  box.addEventListener('toggle', async () => {
+    if (!box.open || body.hasChildNodes()) return;
+    try {
+      fill(body, timelineTable(await window.obd.faultTimeline(car)));
+    } catch (err) {
+      fill(body, el('p', { class: 'sub' }, cleanError(err)));
+    }
+  });
+  return box;
 }
 
 async function renderHistory() {
@@ -1029,7 +1115,7 @@ async function renderHistory() {
 
 const GAUGES = [
   { key: 'rpm', label: 'Engine speed', unit: 'rpm', fmt: (v) => Math.round(v).toLocaleString('en-GB') },
-  { key: 'speed', label: 'Road speed', unit: 'km/h', fmt: (v) => Math.round(v) },
+  { key: 'speed', label: 'Road speed', unit: 'km/h', fmt: (v) => Math.round(toUnit(v)) },
   { key: 'boost', label: 'Boost', unit: 'bar', fmt: (v) => v.toFixed(2) },
   { key: 'throttle', label: 'Throttle', unit: '%', fmt: (v) => Math.round(v) },
   { key: 'load', label: 'Engine load', unit: '%', fmt: (v) => Math.round(v) },
@@ -1053,7 +1139,7 @@ const O2_1D = { o2_14: 'Bank 1 sensor 1', o2_15: 'Bank 1 sensor 2', o2_16: 'Bank
 // samples: every reading of the current/last session, for Save CSV (about 2
 // hours at the usual rate before the oldest are dropped).
 const MAX_SAMPLES = 20000;
-const liveState = { running: false, series: { rpm: [], boost: [] }, o2: {}, o2Names: O2_13, peaks: {}, lastMisfires: {}, samples: [], sawMisfires: false };
+const liveState = { running: false, series: { rpm: [], boost: [] }, o2: {}, o2Names: O2_13, peaks: {}, lastMisfires: {}, samples: [], sawMisfires: false, check: null, saved: null };
 
 function buildGauges() {
   fill($('gauges'),
@@ -1090,7 +1176,8 @@ function drawChart(canvas, lines, { min = 0, max, window: span = 60000, guides =
     ctx.setLineDash([]);
     ctx.fillText(`${g}`, 2 * dpr, y(g) - 3 * dpr);
   }
-  const now = Date.now();
+  // The newest reading is "now" (the demo's clock can run faster than real time).
+  const now = Math.max(...all.map((p) => p.t), 0);
   // Until a full window has been recorded, stretch what there is across the width.
   const oldest = Math.min(...all.map((p) => p.t), now);
   span = Math.min(span, Math.max(10000, now - oldest));
@@ -1209,17 +1296,46 @@ function onLiveInfo(info) {
   const slow = !/CAN/.test(info.name);
   $('live-meta').textContent = `Connected over ${info.name}.${slow ? ' This protocol sends one value at a time, so readings update about once a second.' : ''}`;
   $('live-misfire-sect').hidden = slow;
+  knownCar = info.carKey;
+  // The strip names the car on the cable, not the last one scanned.
+  if (currentReport && (currentReport.carKey || currentReport.vin) === info.carKey) return;
+  $('conn-line').textContent = info.adapter;
+  $('foot-adapter').textContent = info.adapter;
+  $('foot-protocol').textContent = info.name;
+  $('car-name').textContent = info.carName;
+  $('car-rename').hidden = true;
+  fill($('car-facts'), ...facts([info.make, info.vin ? `VIN ${info.vin}` : 'No VIN reported', `Protocol ${info.name}`, 'Not scanned for faults yet']));
+  fill($('code-facts'));
 }
 
 async function toggleLive() {
-  if (liveState.running) {
-    $('live-toggle').disabled = true;
-    await window.obd.liveStop();
-    return;
-  }
+  if (!liveState.running) return startLive();
+  $('live-toggle').disabled = true;
+  await window.obd.liveStop();
+}
+
+// Something worth telling the driver during a live session.
+function onLiveAlert(event) {
+  $('live-alerts').hidden = false;
+  $('live-alerts').prepend(el('li', { class: event.severity }, el('strong', {}, event.title), el('div', { class: 'sub' }, event.what)));
+  if (currentView === 'dash') setStatus('status', `${event.title}. ${event.what}`, true);
+}
+
+// Plain live data, or a guided check by its id. Returns true once it runs.
+async function startLive(check = null) {
+  const statusId = check ? 'check-status' : 'live-status';
+  const refuse = (text) => {
+    setStatus(statusId, text, true);
+    return false;
+  };
   const port = $('port').value;
-  if (!port) return setStatus('live-status', 'Plug in the USB cable first, then press Start.', true);
-  if (!checkPortChoice()) return setStatus('live-status', $('status').textContent, true);
+  if (!port) return refuse('Plug in the USB cable first, then press Start.');
+  if (!checkPortChoice()) return refuse($('status').textContent);
+  liveState.check = check;
+  liveState.saved = null;
+  fill($('live-alerts'));
+  $('live-alerts').hidden = true;
+  $('live-open').hidden = true;
   liveState.series = { rpm: [], boost: [] };
   liveState.o2 = {};
   liveState.peaks = {};
@@ -1229,37 +1345,43 @@ async function toggleLive() {
   $('chart-o2-wrap').hidden = true;
   buildGauges();
   dash.series = {};
-  setStatus('live-status', 'Connecting…');
+  setStatus(statusId, 'Connecting…');
   setConn('busy', 'Connecting…');
   try {
-    await window.obd.liveStart(port);
+    await window.obd.liveStart(port, check ? { check } : {});
     liveState.running = true;
     $('live-toggle').textContent = 'Stop';
     $('dash-live').textContent = 'Stop live data';
     setConn('ok', 'Live');
+    setStatus('status', check ? 'A guided check is running. You can scan the car when it ends.' : 'Live data is running. Stop it to scan the car.');
     $('scan').disabled = true;
+    return true;
   } catch (err) {
-    setStatus('live-status', cleanError(err), true);
     setConn('bad', 'Not connected');
+    return refuse(cleanError(err));
   }
 }
 
 window.obd.onLiveData(onLiveData);
 window.obd.onLiveInfo(onLiveInfo);
+window.obd.onLiveAlert(onLiveAlert);
 window.obd.onLiveError((msg) => {
-  setStatus('live-status', msg, true);
+  setStatus(liveState.check ? 'check-status' : 'live-status', msg, true);
   if (currentView === 'dash') setStatus('status', msg, true);
 });
-window.obd.onLiveStopped(() => {
+window.obd.onLiveStopped(({ recording }) => {
   liveState.running = false;
+  liveState.saved = recording;
+  $('live-open').hidden = !recording;
   $('live-toggle').textContent = 'Start';
   $('live-toggle').disabled = false;
   $('dash-live').textContent = 'Start live data';
   if (currentReport) renderStrip(currentReport);
   else setConn('', 'Not connected');
+  if (!$('status').classList.contains('error')) setStatus('status', currentReport ? 'Press Scan car for a new scan.' : 'Press Scan car to read the car\'s fault codes.');
   $('scan').disabled = false;
   $('live-csv').hidden = !liveState.samples.length;
-  if (!$('live-status').classList.contains('error')) setStatus('live-status', liveState.samples.length ? `Stopped. ${plural(liveState.samples.length, 'reading')} recorded; Save CSV keeps them.` : 'Stopped.');
+  if (!$('live-status').classList.contains('error')) setStatus('live-status', recording ? `Stopped. ${plural(recording.summary.samples, 'reading')} saved to Drives.` : 'Stopped. Too short to keep.');
 });
 
 async function saveLiveCsv() {
@@ -2182,7 +2304,7 @@ function renderSaved(list) {
 
 // ---------- wiring ----------
 
-const STATUS_ID = { features: 'coding-status', dev: 'dev-status', live: 'live-status' };
+const STATUS_ID = { features: 'coding-status', dev: 'dev-status', live: 'live-status', checks: 'check-status', drives: 'drives-status' };
 window.obd.onProgress((label) => setStatus(currentView === 'features' ? 'coding-status' : currentView === 'dev' ? 'dev-status' : 'status', `${label}…`));
 window.obd.onLog(addLog);
 for (const t of document.querySelectorAll('.tab')) t.addEventListener('click', () => showView(t.dataset.view));
@@ -2249,6 +2371,8 @@ $('car-rename-form').addEventListener('submit', async (ev) => {
 });
 $('live-toggle').addEventListener('click', toggleLive);
 $('live-csv').addEventListener('click', saveLiveCsv);
+$('live-open').addEventListener('click', () => liveState.saved && openDrive(liveState.saved.id));
+$('units').addEventListener('change', changeUnits);
 $('live-reset').addEventListener('click', () => {
   liveState.peaks = {};
 });
@@ -2286,3 +2410,4 @@ document.addEventListener('keydown', (e) => {
 initDev();
 buildGauges();
 loadPorts();
+window.obd.settings().then((s) => applyUnits(s.units));

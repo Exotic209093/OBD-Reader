@@ -3,6 +3,7 @@
 // rows from the main process (report.view.dataRows); it can't load this file.
 const { o2Label } = require('./decode');
 const { describe, codeFamily } = require('./codes');
+const units = require('./units');
 
 const round = (v, dp = 0) => (Math.round(v * 10 ** dp) / 10 ** dp).toLocaleString('en-GB', { minimumFractionDigits: dp, maximumFractionDigits: dp });
 const pct = (v) => `${round(v)} %`;
@@ -13,10 +14,10 @@ const text = (v) => String(v);
 const minutes = (v) => (v >= 120 ? `${round(v / 60, 1)} hours` : `${round(v)} min`);
 const seconds = (v) => (v >= 120 ? `${Math.floor(v / 60)} min ${v % 60} s` : `${v} s`);
 
-// [key, label, format, group]
+// [key, label, format(value, units), group]
 const FIELDS = [
   ['rpm', 'Engine speed', (v) => (v ? `${round(v)} rpm` : 'Not running'), 'Running'],
-  ['speed', 'Road speed', (v) => `${round(v)} km/h`, 'Running'],
+  ['speed', 'Road speed', (v, u) => units.speed(v, u), 'Running'],
   ['coolant', 'Coolant', degC, 'Running'],
   ['oilTemp', 'Oil', degC, 'Running'],
   ['iat', 'Intake air', degC, 'Running'],
@@ -47,9 +48,9 @@ const FIELDS = [
   ['catTemp1', 'Catalyst, bank 1', degC, 'Fuel and air'],
   ['catTemp2', 'Catalyst, bank 2', degC, 'Fuel and air'],
 
-  ['distanceMil', 'Driven with the light on', (v) => `${round(v)} km`, 'Since codes were cleared'],
+  ['distanceMil', 'Driven with the light on', (v, u) => units.distance(v, u), 'Since codes were cleared'],
   ['timeMil', 'Engine time with the light on', minutes, 'Since codes were cleared'],
-  ['distanceSinceClear', 'Driven since codes were cleared', (v) => `${round(v)} km`, 'Since codes were cleared'],
+  ['distanceSinceClear', 'Driven since codes were cleared', (v, u) => units.distance(v, u), 'Since codes were cleared'],
   ['warmupsSinceClear', 'Warm-ups since codes were cleared', (v) => round(v), 'Since codes were cleared'],
   ['timeSinceClear', 'Engine time since codes were cleared', minutes, 'Since codes were cleared'],
 
@@ -61,7 +62,8 @@ const GROUPS = ['Running', 'Fuel and air', 'Oxygen sensors', 'Since codes were c
 
 // Rows for an engine section of a report: [{ key, label, text, group }].
 // Coolant and rpm come from their own fields (read before engine data existed).
-function dataRows(engine) {
+// unit: 'mph' (mph and miles) or 'km'.
+function dataRows(engine, unit = 'km') {
   if (!engine) return [];
   const data = { ...(engine.data || {}) };
   if (data.coolant === undefined && typeof engine.coolantC === 'number') data.coolant = engine.coolantC;
@@ -69,7 +71,7 @@ function dataRows(engine) {
   const rows = [];
   for (const [key, label, fmt, group] of FIELDS) {
     if (data[key] === undefined || data[key] === null) continue;
-    rows.push({ key, label, text: fmt(data[key]), group });
+    rows.push({ key, label, text: fmt(data[key], unit), group });
   }
   const layout = engine.o2Layout || '13';
   for (const key of Object.keys(data).filter((k) => /^(o2|lambda)_/.test(k)).sort()) {

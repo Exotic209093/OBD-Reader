@@ -1,6 +1,7 @@
 // Fake adapter that replays replies captured from a 2016 Audi S1 on 2026-10-26.
 // Used by tests and by `npm start -- --demo`.
 const isotp = require('./isotp');
+const { toPids } = require('./demoEngine');
 
 const R = (...lines) => lines.join('\r');
 const h2 = (b) => b.toString(16).toUpperCase().padStart(2, '0');
@@ -345,15 +346,21 @@ class ReplayElm {
   // options.framing: how replies are printed ('can11' or 'iso' for the K-line demo car).
   // options.live: a live dashboard session; K-line cars then get simulated
   //   engine data (CAN demo live data comes from the 7E0 simulation).
+  // options.engine: a simulated engine (demoEngine.js SCENARIOS), a function of
+  //   seconds since the start by options.clock: answers engine data, misfire
+  //   counters and the battery voltage.
   // options.pids: static engine data { pid: bytes } that answers any mode 01
   //   request not in `replies` (the scan's engine data section).
-  constructor(onLog = () => {}, delayMs = 0, replies = REPLIES, { coding, framing = 'can11', live = false, pids } = {}) {
+  constructor(onLog = () => {}, delayMs = 0, replies = REPLIES, { coding, framing = 'can11', live = false, pids, engine = null, clock = Date.now } = {}) {
     this.header = '7DF';
     this.onLog = onLog;
     this.delayMs = delayMs;
     this.replies = replies;
     this.framing = framing;
     this.live = live;
+    this.engine = engine;
+    this.clock = clock;
+    this.startedAt = clock();
     this.pids = pids !== undefined ? pids : replies === REPLIES ? S1_ENGINE_OFF : null;
     this.caf = true;
     this.responses = true;
@@ -363,8 +370,22 @@ class ReplayElm {
   }
 
   // The 2001 Boxster S demo car (K-line).
-  static boxster(onLog = () => {}, delayMs = 0, { live = false } = {}) {
-    return new ReplayElm(onLog, delayMs, BOXSTER_REPLIES, { coding: null, framing: 'iso', live, pids: BOXSTER_ENGINE_OFF });
+  static boxster(onLog = () => {}, delayMs = 0, { live = false, engine = null, clock = Date.now } = {}) {
+    return new ReplayElm(onLog, delayMs, BOXSTER_REPLIES, { coding: null, framing: 'iso', live, pids: BOXSTER_ENGINE_OFF, engine, clock });
+  }
+
+  // The simulated engine's reply, or null for anything it doesn't simulate.
+  engineReply(cmd) {
+    if (!this.engine) return null;
+    const now = this.engine((this.clock() - this.startedAt) / 1000);
+    if (cmd === 'ATRV') return typeof now.voltage === 'number' ? `${now.voltage.toFixed(1)}V` : null;
+    if (/^01(?!00$|20$|40$|01$)(?:[0-9A-F]{2})+$/.test(cmd)) return now.rpm === null ? 'NO DATA' : formatPids(toPids(now), pidList(cmd), this.framing);
+    const mid = this.framing === 'can11' ? (cmd.match(/^06A([2-9])$/) || [])[1] : null;
+    if (!mid || !now.misfires) return null;
+    const count = now.misfires[Number(mid) - 2];
+    if (count === undefined) return 'NO DATA';
+    const [hi, lo] = [h2(count >> 8), h2(count & 0xff)];
+    return R(`7E8 10 13 46 A${mid} 0B 24 00 01`, `7E8 21 00 00 FF FF A${mid} 0C 24`, `7E8 22 ${hi} ${lo} 00 00 FF FF AA`);
   }
 
   // Replay a scan saved with its transcript ([header, command, reply] rows).
@@ -389,9 +410,11 @@ class ReplayElm {
     if (cmd.startsWith('ATSH')) {
       this.header = cmd.slice(4);
       out = 'OK';
+    } else if ((out = this.engineReply(cmd)) !== null) {
+      // Simulated engine answered.
     } else if (cmd.startsWith('AT')) {
       out = this.adapterCommand(cmd);
-    } else if (this.live && this.framing !== 'can11' && /^01(?!00$|20$|40$)[0-9A-F]+$/.test(cmd)) {
+    } else if (this.live && this.framing !== 'can11' && /^01(?!00$|01$|20$|40$)[0-9A-F]+$/.test(cmd)) {
       out = simulatePids(pidList(cmd), Date.now() / 1000, this.framing);
     } else if (this.replies[`${this.header}:${cmd}`]) {
       out = this.replies[`${this.header}:${cmd}`];

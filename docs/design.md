@@ -52,6 +52,25 @@ how urgent, what to do next, and what it might cost. Everything else
   systems), Self-tests (readiness, misfires), Car details (engine data, about
   this scan). Console is the raw adapter log.
 
+- **Guided checks:** a grid of check cards. While one runs it replaces the grid: steps across the top,
+  one large instruction, a progress bar for the step, a hint, then the live values that matter. The
+  result leads with a sentence, not a number.
+- **Drives:** a table; an opened drive shows summary cards, alerts and acceleration, then the replay.
+- **Buying check:** verdict, then findings worst first, each with a word (Red flag, Ask, Not read,
+  Good), the seller questions, and the MOT outlook in the same form.
+
+New views live in their own files (`renderer/drives.js`, `checks.js`, `buying.js`) and hook in through
+`onView`, `onReport` and `onUnits` in `renderer.js`.
+
+## Graphs
+
+- One scale per graph. Values with different units go in stacked strips on one shared time axis (the
+  drive replay), never two scales in one graph. The dashboard's live graph is the older exception.
+- A strip has one line, so it is always cyan and needs no legend; its name and value sit beside it.
+- Gaps in the data are gaps in the line.
+- The fault timeline uses a filled dot (stored), an empty one (not there) and a dash (not read).
+  "Not read" must never look like "fixed".
+
 ## The warning lamps
 
 The lamp strip on the dashboard holds the lamps every driver knows (engine,

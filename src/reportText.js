@@ -2,16 +2,18 @@
 
 const SEV = { stop: 'STOP', caution: 'FIX SOON', info: 'INFO', ok: 'OK' };
 
-function faultLine(f) {
+const units = require('./units');
+
+function faultLine(f, u) {
   const code = f.number || f.sae;
-  const when = f.time ? `  [${f.time}${f.mileageKm ? `, ${f.mileageKm} km` : ''}]` : '';
+  const when = f.time ? `  [${f.time}${f.mileageKm ? `, ${units.distance(f.mileageKm, u)}` : ''}]` : '';
   return `  - ${code}: ${f.description || 'unknown'} (${f.flags.join(', ')})${when}`;
 }
 
 // Freeze frame values in reading order, e.g. "2150 rpm, 54 km/h, load 62%".
 const FREEZE_FIELDS = [
   ['rpm', (v) => `${Math.round(v)} rpm`],
-  ['speed', (v) => `${v} km/h`],
+  ['speed', (v, u) => units.speed(v, u)],
   ['load', (v) => `load ${Math.round(v)}%`],
   ['throttle', (v) => `throttle ${Math.round(v)}%`],
   ['map', (v) => `manifold ${v} kPa`],
@@ -21,11 +23,12 @@ const FREEZE_FIELDS = [
   ['ltft', (v) => `long trim ${v.toFixed(1)}%`],
 ];
 
-const freezeText = (values) => FREEZE_FIELDS.filter(([k]) => values[k] !== undefined).map(([k, fmt]) => fmt(values[k])).join(', ');
+const freezeText = (values, u) => FREEZE_FIELDS.filter(([k]) => values[k] !== undefined).map(([k, fmt]) => fmt(values[k], u)).join(', ');
 
 const { dataRows } = require('./engineData');
 
-function reportText(r) {
+// u: 'mph' (mph and miles) or 'km'.
+function reportText(r, u = 'km') {
   const L = [];
   const e = r.engine;
   L.push('OBD READER SCAN REPORT');
@@ -61,9 +64,9 @@ function reportText(r) {
   L.push(`  Generic OBD codes: ${generic.length ? [...new Set(generic)].join(', ') : 'none'}`);
   L.push('  Fault memory:');
   if (e.memory.error) L.push(`  - could not read (${e.memory.error})`);
-  else if (e.memory.faults.length) e.memory.faults.forEach((f) => L.push(faultLine(f)));
+  else if (e.memory.faults.length) e.memory.faults.forEach((f) => L.push(faultLine(f, u)));
   else L.push('  - none');
-  if (e.freezeFrame) L.push(`  Freeze frame (${e.freezeFrame.dtc}): ${freezeText(e.freezeFrame.values)}`);
+  if (e.freezeFrame) L.push(`  Freeze frame (${e.freezeFrame.dtc}): ${freezeText(e.freezeFrame.values, u)}`);
   if (e.misfires.length) {
     L.push(`  Misfires (avg last 10 drives): ${e.misfires.map((m) => `cyl${m.cylinder}=${m.recent}`).join('  ')}`);
     if (e.misfires.some((m) => m.current !== null && m.current !== undefined)) {
@@ -74,7 +77,7 @@ function reportText(r) {
     const waiting = e.monitor.readiness.filter((r) => !r.complete).map((r) => r.name);
     L.push(`  Readiness: ${waiting.length ? `not finished: ${waiting.join(', ')}` : 'all finished'}`);
   }
-  const rows = dataRows(e);
+  const rows = dataRows(e, u);
   if (rows.length) {
     L.push('');
     L.push('ENGINE DATA (at the time of the scan)');
@@ -93,7 +96,7 @@ function reportText(r) {
   for (const m of r.modules) {
     const state = m.skipped ? 'skipped (no answer in recent scans)' : !m.responded ? 'no answer' : m.error ? `could not read (${m.error})` : m.faults.length ? `${m.faults.length} fault(s)` : 'no faults';
     L.push(`  ${m.name}${m.found ? ' [found by search]' : ''}: ${state}`);
-    m.faults.forEach((f) => L.push(`  ${faultLine(f)}`));
+    m.faults.forEach((f) => L.push(`  ${faultLine(f, u)}`));
   }
   if (r.comparison) {
     const c = r.comparison;

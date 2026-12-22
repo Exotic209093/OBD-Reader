@@ -1,13 +1,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { app, BrowserWindow, ipcMain, dialog, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, clipboard, powerSaveBlocker } = require('electron');
 const { Elm } = require('./elm');
 const { scan } = require('./scan');
 const { clearFaults } = require('./clear');
 const { ReplayElm } = require('./replay');
 const { LiveSession, samplesToCsv } = require('./live');
 const { buildAdvice } = require('./advice');
-const { History, compareReports, carOf } = require('./history');
+const { History, compareReports, carOf, defaultCarName } = require('./history');
+const { Recordings } = require('./recordings');
+const { Settings } = require('./settings');
+const { Watcher } = require('./drive');
+const { CheckRun, checkById, checkList } = require('./checks');
+const { buyingCheck, motOutlook } = require('./carCheck');
+const { SCENARIOS, speedUp, fastClock } = require('./demoEngine');
 const { reportText } = require('./reportText');
 const { dataRows, obdCodes } = require('./engineData');
 const { lookup, codeFamily } = require('./codes');
@@ -30,7 +36,10 @@ const DEMO_PORTS = [
 let win;
 let busy = null; // 'scan' | 'live' | 'clear' | 'coding' | 'dev'
 let live = null;
+let check = null; // the CheckRun of the running live session, if it is one
 let history;
+let recordings;
+let settings;
 let codingStore;
 let exploreStore;
 let lastReading = null; // coding plans are always built from this, never from renderer data
@@ -58,9 +67,10 @@ const sendToUi = (channel, payload) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
 };
 
-function adapterFor(portPath, log, delayMs = 0, { live = false } = {}) {
-  if (DEMO && portPath === 'DEMO') return new ReplayElm(log, delayMs);
-  if (DEMO && portPath === 'DEMO-KLINE') return ReplayElm.boxster(log, delayMs, { live });
+// demo: ReplayElm options for a live session (a simulated engine and its clock).
+function adapterFor(portPath, log, delayMs = 0, demo = {}) {
+  if (DEMO && portPath === 'DEMO') return new ReplayElm(log, delayMs, undefined, demo);
+  if (DEMO && portPath === 'DEMO-KLINE') return ReplayElm.boxster(log, delayMs, demo);
   return new Elm(log);
 }
 
@@ -68,7 +78,7 @@ function claim(kind) {
   if (busy) {
     throw new Error(
       busy === 'live'
-        ? 'Stop the live dashboard first.'
+        ? 'Stop the live session or guided check first.'
         : busy === 'coding'
           ? 'Car coding is already in progress. Wait for it to finish.'
           : busy === 'dev'
@@ -86,7 +96,7 @@ async function scanAndSave(elm, options, extra = {}) {
   const report = await scan(elm, (label) => sendToUi('scan:progress', label), { ...options, memory, hint: history.lastProtocol() });
   if (report.error) return report;
   Object.assign(report, extra);
-  report.advice = buildAdvice(report, history.adviceContext(report));
+  report.advice = buildAdvice(report, { ...history.adviceContext(report), units: settings.get('units') });
   const prev = history.latest(carOf(report));
   if (prev) report.comparison = compareReports(prev, report);
   history.save(report);
@@ -99,7 +109,12 @@ const withCarName = (report) => ({
   ...report,
   carName: history.carName(report),
   carNamed: Boolean(history.carNames()[carOf(report)]),
-  view: { dataRows: dataRows(report.engine), obdCodes: obdCodes(report) },
+  view: {
+    dataRows: dataRows(report.engine, settings.get('units')),
+    obdCodes: obdCodes(report),
+    buying: buyingCheck(report, { units: settings.get('units') }),
+    mot: motOutlook(report),
+  },
 });
 
 ipcMain.handle('scan:run', async (_e, portPath, options = {}) => {
@@ -123,7 +138,7 @@ ipcMain.handle('clear:run', async (_e, portPath, targets, options = {}) => {
     type: 'warning',
     title: 'Clear all fault codes',
     message: `Clear all fault codes (${names.length} module${names.length > 1 ? 's' : ''})?`,
-    detail: `${names.join('\n')}\n\nClearing doesn't fix anything: a real fault comes straight back. It also resets the emissions readiness monitors, so the car can't pass an MOT emissions test until it has been driven for a while. Engine off, ignition on.`,
+    detail: `${names.join('\n')}\n\nClearing doesn't fix anything: a real fault comes straight back. It also resets the engine's emissions self-tests, which take some days of driving to finish again. Engine off, ignition on.`,
     buttons: ['Cancel', 'Clear codes'],
     defaultId: 0,
     cancelId: 0,
@@ -472,27 +487,127 @@ ipcMain.handle('dev:copy', (_e, text) => {
   clipboard.writeText(text);
 });
 
-ipcMain.handle('live:start', async (_e, portPath) => {
+// ---------- live data, drives and guided checks ----------
+
+// A recording's car name, looked up fresh so a rename shows on old drives too.
+const withDriveName = (rec) => ({
+  ...rec,
+  carName: history.carNames()[rec.car] || defaultCarName({ vin: rec.vin, make: { name: rec.make }, protocol: { name: rec.protocol } }),
+});
+
+const CHECK_GIVE_UP_MS = 60000;
+
+ipcMain.handle('checks:list', () => checkList());
+
+// Every live session is recorded (see recordings.js). With options.check it
+// runs that guided check: the check picks what is polled and ends the session.
+ipcMain.handle('live:start', async (_e, portPath, options = {}) => {
+  checkPort(portPath);
+  const def = options && options.check !== undefined ? checkById(options.check) : null;
+  if (options && options.check !== undefined && !def) throw new Error('Unknown check.');
   claim('live');
-  const elm = adapterFor(portPath, () => {}, 40, { live: true });
+  const clock = DEMO ? fastClock(speedUp(def ? def.id : 'drive')) : Date.now;
+  const elm = adapterFor(portPath, () => {}, 40, { live: true, engine: SCENARIOS[def ? def.id : 'drive'], clock });
   try {
     await elm.open(portPath);
   } catch (err) {
     busy = null;
     throw err;
   }
-  live = new LiveSession(elm, (sample) => sendToUi('live:data', sample), { hint: history.lastProtocol() });
-  live.onInfo = (info) => sendToUi('live:info', info);
+  const units = settings.get('units');
+  const watcher = new Watcher();
+  let recording = null;
+  // A full disk must not end the session: say so once and carry on without.
+  const record = (sample) => {
+    if (!recording) return;
+    try {
+      recording.push(sample);
+    } catch (err) {
+      recording = null;
+      sendToUi('live:alert', { key: 'recording', t: sample.t, severity: 'caution', title: 'Recording stopped', what: `This drive can't be saved any further: ${err.message}` });
+    }
+  };
+  // The screen going dark mid-drive helps nobody.
+  const awake = powerSaveBlocker.start('prevent-display-sleep');
+  const showCheck = () => {
+    if (!check) return;
+    sendToUi('check:state', check.state());
+    if (check.done && live) live.stop();
+  };
+
+  live = new LiveSession(
+    elm,
+    (sample) => {
+      record(sample);
+      sendToUi('live:data', sample);
+      for (const event of watcher.push(sample)) sendToUi('live:alert', event);
+      if (check && !check.done) {
+        check.push(sample);
+        showCheck();
+      }
+    },
+    // Checks ask for the ignition to be switched off and on, so they wait longer.
+    { hint: history.lastProtocol(), clock, ...(def ? { plan: def.plan, giveUpMs: CHECK_GIVE_UP_MS } : {}) },
+  );
+  live.onInfo = (info) => {
+    recording = recordings.start({
+      kind: def ? 'check' : 'drive',
+      ...(def ? { check: def.id, title: def.title } : {}),
+      car: info.carKey,
+      vin: info.vin,
+      make: info.make,
+      protocol: info.name,
+      ignition: info.ignition,
+      o2Layout: info.o2Layout,
+    });
+    if (def) check = new CheckRun(def.id, info, { units });
+    sendToUi('live:info', { ...info, adapter: portPath, carName: withDriveName({ car: info.carKey, vin: info.vin, make: info.make, protocol: info.name }).carName });
+    showCheck();
+  };
   live
     .start()
     .catch((err) => sendToUi('live:error', err.message))
     .finally(async () => {
       await elm.close();
+      powerSaveBlocker.stop(awake);
+      const result = check && check.result && !check.result.blocked ? check.result : null;
+      let saved = null;
+      try {
+        // A check that was stopped half way has nothing to say, so isn't kept.
+        if (recording) saved = recording.finish(result ? { result } : {}, { discard: Boolean(def) && !result });
+      } catch (err) {
+        sendToUi('live:error', `The recording couldn't be saved: ${err.message}`);
+      }
       live = null;
+      check = null;
       busy = null;
-      sendToUi('live:stopped');
+      sendToUi('live:stopped', { recording: saved ? withDriveName(saved) : null, check: def ? def.id : null });
     });
 });
+
+ipcMain.handle('check:skip', () => {
+  if (!check || check.done) return;
+  check.skip();
+  sendToUi('check:state', check.state());
+  if (check.done && live) live.stop();
+});
+
+ipcMain.handle('recordings:list', () => recordings.list().map(withDriveName));
+ipcMain.handle('recordings:load', (_e, id) => withDriveName(recordings.load(id)));
+ipcMain.handle('recordings:remove', (_e, id) => recordings.remove(id));
+ipcMain.handle('recordings:saveCsv', async (_e, id) => {
+  const csv = recordings.csv(id);
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    defaultPath: path.join(app.getPath('documents'), `drive-${id.slice(0, 16)}.csv`),
+    filters: [{ name: 'CSV', extensions: ['csv'] }],
+  });
+  if (canceled || !filePath) return null;
+  fs.writeFileSync(filePath, csv);
+  return filePath;
+});
+
+ipcMain.handle('settings:get', () => settings.all());
+ipcMain.handle('settings:set', (_e, key, value) => settings.set(key, value));
 
 ipcMain.handle('live:stop', () => {
   if (live) live.stop();
@@ -506,7 +621,7 @@ ipcMain.handle('repair:mark', (_e, id, note) => {
   if (!car) throw new Error('This scan can\'t be linked to a car, so the repair can\'t be saved.');
   history.addRepair(car, typeof note === 'string' ? note.slice(0, 200) : '');
   // adviceContext only counts repairs made before the scan; this one is newer.
-  saved.advice = buildAdvice(saved, { ...history.adviceContext(saved), repairs: history.repairs(car) });
+  saved.advice = buildAdvice(saved, { ...history.adviceContext(saved), repairs: history.repairs(car), units: settings.get('units') });
   history.save(saved);
   return withCarName(saved);
 });
@@ -530,6 +645,10 @@ ipcMain.handle('live:saveCsv', async (_e, samples) => {
   return filePath;
 });
 
+ipcMain.handle('history:timeline', (_e, car) => {
+  if (typeof car !== 'string' || !/^[\w-]{3,40}$/.test(car)) throw new Error('Bad car id');
+  return history.timeline(car);
+});
 ipcMain.handle('history:list', () => history.list());
 ipcMain.handle('history:load', (_e, id) => withCarName(history.load(id)));
 
@@ -557,7 +676,7 @@ ipcMain.handle('codes:lookup', (_e, query) => {
 ipcMain.handle('history:remove', (_e, id) => history.remove(id));
 
 ipcMain.handle('report:copy', (_e, report) => {
-  clipboard.writeText(reportText(report));
+  clipboard.writeText(reportText(report, settings.get('units')));
 });
 
 ipcMain.handle('report:save', async (_e, report, format) => {
@@ -577,7 +696,7 @@ ipcMain.handle('report:save', async (_e, report, format) => {
       await toggle(false);
     }
   } else {
-    fs.writeFileSync(filePath, reportText(report));
+    fs.writeFileSync(filePath, reportText(report, settings.get('units')));
   }
   return filePath;
 });
@@ -590,6 +709,10 @@ process.on('uncaughtException', (err) => {
 
 app.whenReady().then(() => {
   history = new History(path.join(app.getPath('userData'), DEMO ? 'history-demo' : 'history'));
+  recordings = new Recordings(path.join(app.getPath('userData'), DEMO ? 'recordings-demo' : 'recordings'));
+  // Miles for the countries that drive in them; changed on the Live data view.
+  const miles = /-(GB|US|LR|MM)$/i.test(app.getLocale()) || /^(GB|US)$/i.test(app.getLocaleCountryCode());
+  settings = new Settings(path.join(app.getPath('userData'), 'settings.json'), { units: miles ? 'mph' : 'km' });
   codingStore = new CodingStore(path.join(app.getPath('userData'), DEMO ? 'coding-demo' : 'coding'));
   exploreStore = new ExploreStore(path.join(app.getPath('userData'), DEMO ? 'coding-demo' : 'coding', 'dev'));
   createWindow();
@@ -597,4 +720,8 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (live) live.stop();
   app.quit();
+});
+// Closing the window mid-drive still keeps the drive.
+app.on('before-quit', () => {
+  if (recordings && recordings.current) recordings.current.flush();
 });

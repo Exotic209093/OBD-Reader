@@ -25,7 +25,7 @@ to the main process through a small preload bridge.
 | Layer | Files | Job |
 |---|---|---|
 | Transport | `src/elm.js` | Opens the serial port (tries several baud rates), sends one command at a time, waits for the `>` prompt. `monitor()` listens to bus traffic. |
-| Fake transport | `src/replay.js` | Same interface, answers from recorded replies. Powers `npm run demo` and every test. `ReplayElm.fromTranscript()` replays any saved scan. |
+| Fake transport | `src/replay.js`, `src/demoEngine.js` | Same interface, answers from recorded replies. Powers `npm run demo` and every test. `ReplayElm.fromTranscript()` replays any saved scan. |
 | Safety wrapper | `recorder()` in `src/scan.js` | Wraps the transport. Every car-bound request is checked against an allowlist of service IDs and logged to the scan's transcript with its timing. `ensure()` skips adapter settings already in effect. |
 | Decoding | `src/decode.js` | Pure functions, no I/O: message framing per protocol (`framingFor`: can11, can29, iso, kwp), ISO-TP reassembly, DTCs (SAE, VAG, GMLAN, KWP), readiness, freeze frame, misfire counters, PIDs and supported-PID bitmaps, mode 09 info, VAG extended data. |
 | View data | `src/engineData.js` | Labels, units and groups for engine data (`dataRows`) and the merged OBD code list (`obdCodes`), shared by the app and the text report. |
@@ -33,6 +33,10 @@ to the main process through a small preload bridge.
 | Sequences | `src/scan.js`, `src/clear.js`, `src/live.js` | What to ask, in what order: full scan, clear all codes, live polling. |
 | Coding | `src/coding.js`, `src/codingCatalog.js`, `src/codingFeatures.js`, `src/codingStore.js`, `src/isotp.js`, `src/seedkey.js` | Read module settings, plan and write changes (Features tab), backups and restore; PSA security access. |
 | Coding dev tools | `src/explore.js`, `src/exploreStore.js`, `src/codingCli.js` | Read-only: adapter check, first-car check, module identification, DID sweeps, snapshots and diffs that produce new catalogue entries. Hidden Dev tab (`--dev` / Ctrl+Shift+D) and `npm run coding`. |
+| Drives | `src/recordings.js`, `src/drive.js` | Live sessions on disk, and what they say: trip summary, acceleration runs, alerts (`Watcher`). |
+| Guided checks | `src/checks.js` | Each check is a list of steps (what to do, when it counts, how long to hold it), a polling `plan` for `LiveSession` and a `judge` that turns the samples into a result. `CheckRun` steps through one. |
+| Buying and MOT | `src/carCheck.js` | Reads a finished scan for a used-car buyer, and for a UK MOT (rules from the DVSA manual). |
+| Units and settings | `src/units.js`, `src/settings.js` | Everything is stored in km and km/h; text is converted when shown. |
 | Interpretation | `src/advice.js`, `src/history.js`, `src/reportText.js` | Verdict and advice, scan history and comparison, per-car memory (found modules, repairs), text export. |
 | App shell | `src/main.js`, `src/preload.js`, `renderer/` | Window, IPC handlers, native confirm dialogs, UI. |
 
@@ -53,10 +57,25 @@ to the main process through a small preload bridge.
 6. Main process adds advice and the comparison with the last scan of the same car, saves it with its
    transcript, and adds view data (`withCarName`: car name, `dataRows`, `obdCodes`).
 
+## A live session, a drive and a check
+
+1. `live:start` opens the adapter and starts a `LiveSession`: connect, VIN (or fingerprint), engine
+   status, supported PIDs. `info.carKey` is the same key a scan gives the car.
+2. It polls a fast list every round and a slow list every fourth. A guided check passes its `plan`
+   instead, so the few values it needs arrive as often as the car allows. Cars that don't report their
+   voltage get it from the adapter (ATRV).
+3. A silent engine is ridden out (starting the engine can silence it) for 15 s, or 60 s in a check.
+4. Main gives every sample to the `Recording` (written to disk every 2 s), the `Watcher` (alerts), the
+   page and, in a check, `CheckRun.push()`, whose state goes to the page. A finished check ends the session.
+
+Checks time their steps by the samples' own clock, so the demo and the tests run them faster.
+
 ## Safety rules
 
 - **Scans are read-only.** `READ_SIDS` allows only OBD modes 01-0A except 04, plus 18, 19, 22 and A9.
   Anything else throws before it reaches the cable. `test/scan.test.js` checks every command a scan sends.
+- **Live data and checks are read-only too:** `LiveSession` sends everything through `recorder()`, so the
+  same allowlist applies. `test/drives.test.js` checks every service each guided check sends.
 - **Clearing is separate.** `clearFaults()` uses its own `CLEAR_SIDS` allowlist (adds 04 and 14), only runs
   after the native dialog in `main.js`, checks the targets it gets from the renderer, and is always
   followed by a rescan.
@@ -79,7 +98,12 @@ to the main process through a small preload bridge.
 - `repairs.json`: repairs the user marked, per car key.
 - `cars.json`: names the user gave cars (by car key).
 
-Demo mode uses `history-demo/` so it never mixes with real scans.
+`%APPDATA%/obd-reader/recordings/`: per live session, `<start time>.jsonl` (a header line, then one line
+per sample) and `<start time>.json` (the summary, rebuilt from the samples if missing).
+
+`%APPDATA%/obd-reader/settings.json`: the units setting.
+
+Demo mode uses `history-demo/` and `recordings-demo/` so it never mixes with real cars.
 
 ## Adding a make
 

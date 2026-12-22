@@ -60,7 +60,14 @@ the engine light and code counts, and holds **Scan car**. The sidebar has:
 - **Live data** – engine running: the dials plus rpm, speed, boost, throttle, load, temperatures,
   battery, timing, fuel trims for both banks, air flow, the oxygen sensors (a 20 s volts chart:
   the main health check on older cars), 60 s charts and per-cylinder misfire counters on CAN cars.
-  **Save CSV** after stopping keeps every reading. K-line cars update about once a second.
+  **Save CSV** after stopping exports every reading. K-line cars update about once a second. Choose mph
+  or km/h here; it applies to the whole app.
+- **Guided checks** – step-by-step tests that tell you what to do, watch the engine and explain the
+  result: battery and charging, warm-up and thermostat, fuel mixture (air leaks, fuel supply), oxygen
+  sensors and catalytic converter, misfires, and an acceleration timer. Read-only.
+- **Drives** – every live session is recorded by itself: trip summary (distance, speeds, idling, rough
+  fuel economy), alerts (overheating, not charging, misfires, mixture), acceleration times, and a replay
+  you can move through. **Save CSV** exports every reading. Saved in `%APPDATA%/obd-reader/recordings`.
 - **Fault codes** – verdict, plain-English advice per fault (what it means, what to check, rough
   UK cost; over 400 codes known, unknown ones named by system), "since last scan", engine codes
   (stored, pending, permanent), freeze frame, other modules. **Mark as repaired** on a misfire tells
@@ -69,13 +76,17 @@ the engine light and code counts, and holds **Scan car**. The sidebar has:
 - **Self-tests** – emissions readiness and misfire counters.
 - **Car details** – every engine value the car reports (grouped), calibration IDs and check
   numbers, ECU names, adapter, protocol.
+- **Buying check** – reads the scan for someone looking at a used car: recently cleared or left-over
+  codes, mileage logged in fault records (VW Group) against the odometer, safety systems, and questions
+  for the seller. Below it, an **MOT outlook** based on the DVSA inspection manual.
 - **History** – every scan, grouped by car (cars without a VIN get a stable fingerprint; name
-  them with Rename), battery voltage trend per car. Saved in `%APPDATA%/obd-reader/history`.
+  them with Rename), a fault timeline showing what went, came back or wasn't read, and battery voltage
+  trend per car. Saved in `%APPDATA%/obd-reader/history`.
 - **Features** – optional coding (writes settings; see `docs/coding.md`).
 - **Console** – the raw adapter log, with Copy log.
 
 Advice text and costs live in `src/codes.js`; the logic is in `src/advice.js`.
-`electron scripts/snapshot.js <dir>` saves demo screenshots and a PDF.
+`electron scripts/snapshot.js <dir> [part ...]` saves demo screenshots and a PDF.
 
 ## What it reads
 
@@ -119,6 +130,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for how the pieces fit together and the s
 - `src/decode.js` – pure parsers (ISO-TP reassembly, DTCs, extended data)
 - `src/scan.js` – scan sequence and module list
 - `src/codes.js` – known code descriptions (add more here)
+- `src/checks.js` – guided checks; `src/drive.js` – trip summary, acceleration and alerts
+- `src/carCheck.js` – buying check and MOT outlook
 - `src/replay.js` – recorded replies for demo mode and tests
 - `renderer/` – UI
 
