@@ -123,7 +123,9 @@ button.start:hover:not(:disabled) { background: #5fd3f2; border-color: #5fd3f2; 
 .car-line { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
 .car-name { font-size: 17px; font-weight: 600; }
 .facts { list-style: none; margin: 3px 0 0; padding: 0; display: flex; flex-wrap: wrap; font-size: 13px; color: var(--ink-2); }
-.facts li + li { border-left: 1px solid var(--rule); margin-left: 12px; padding-left: 12px; }
+/* Every fact has a rule on its left; the ones that start a line are cut off. */
+ul.facts { margin-left: -13px; clip-path: inset(0 0 0 13px); }
+.facts li { border-left: 1px solid var(--rule); padding: 0 12px; }
 .facts strong { color: var(--ink); font-weight: 600; }
 .facts .warn { color: var(--amber-ink); }
 .facts .bad { color: var(--red-ink); }
@@ -421,7 +423,8 @@ td.num { font-family: var(--display); font-variant-numeric: tabular-nums; white-
 .route-box { position: relative; }
 .route-box canvas { width: 100%; height: 420px; display: block; border: 1px solid var(--rule); border-radius: 6px; cursor: crosshair; touch-action: none; }
 .route-credit { position: absolute; right: 1px; bottom: 1px; margin: 0; padding: 2px 8px; font-size: 12.5px; color: var(--ink); background: var(--panel); border-radius: 6px 0; }
-.route-readout { margin: 0; }
+.route-readout { grid-template-columns: max-content minmax(0, 1fr); }
+.route-readout dt { padding-right: 14px; }
 .route-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0; font: 13.5px var(--display); font-variant-numeric: tabular-nums; }
 .route-bar { width: 180px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--heat-0), var(--heat-1), var(--heat-2)); }
 .route-key .link { margin-left: 10px; }
@@ -433,7 +436,8 @@ td.num { font-family: var(--display); font-variant-numeric: tabular-nums; white-
 .strip-row canvas { width: 100%; height: 64px; display: block; cursor: crosshair; touch-action: pan-y; }
 .strip-row + .strip-row canvas { border-top: 1px solid var(--rule-soft); }
 .strip-time { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--rule); }
-.strip-time input { width: 100%; margin: 0; accent-color: var(--cyan); }
+/* Lines the slider up with the graphs above: STRIP_LEFT in drives.js less half its knob. */
+.strip-time input { width: calc(100% - 32px); margin: 0 0 0 32px; accent-color: var(--cyan); }
 
 /* ---- buying check and MOT outlook ---- */
 .judged { list-style: none; margin: 12px 0 0; padding: 0; }

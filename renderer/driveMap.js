@@ -40,7 +40,8 @@ const MIN_VIEW_ZOOM = 2;
 const MAX_VIEW_ZOOM = 19;
 const NEAR_PX = 24; // how close the pointer must be to the route to pick a moment
 
-const routeMap = { id: null, colour: 'speed', streets: false, view: null, canvas: null, tiles: new Map(), world: [], failed: false };
+// moved: the user has dragged or zoomed, so a resize must not fit the route again.
+const routeMap = { id: null, colour: 'speed', streets: false, view: null, moved: false, canvas: null, tiles: new Map(), world: [], failed: false };
 
 // Web Mercator, the whole world as 0..1 in both directions.
 function toWorld([lat, lon]) {
@@ -110,7 +111,7 @@ function routePanel(rec) {
       el('p', { class: 'sub' }, 'See where on the drive each reading happened. Record the drive with a GPS logging app on your phone, save it as a GPX file and add it here. It stays on this computer.'));
   }
   // Streets are asked for again for every drive that is opened.
-  if (routeMap.id !== rec.id) Object.assign(routeMap, { id: rec.id, streets: false, view: null, failed: false });
+  if (routeMap.id !== rec.id) Object.assign(routeMap, { id: rec.id, streets: false, view: null, moved: false, failed: false });
   routeMap.world = rec.gps.route.map((p) => p && toWorld(p));
   const scale = (routeMap.scale = routeScale(rec));
 
@@ -155,7 +156,7 @@ function routePanel(rec) {
     el('div', { class: 'route-tools' }, el('label', { for: 'route-colour' }, 'Colour by'), colour,
       button('+', () => zoomRoute(1), { 'aria-label': 'Zoom in' }), button('−', () => zoomRoute(-1), { 'aria-label': 'Zoom out' }),
       button('Whole route', () => {
-        routeMap.view = null;
+        routeMap.moved = false;
         drawRoute();
       })),
     el('div', { class: 'route-pair' },
@@ -208,6 +209,7 @@ function zoomRoute(by, at = null) {
     view.y += dy * shift;
   }
   view.zoom = zoom;
+  routeMap.moved = true;
   drawRoute();
 }
 
@@ -249,6 +251,7 @@ function routePointer(canvas) {
     const now = at(ev);
     if (!from.moved && Math.hypot(now.x - from.x, now.y - from.y) < 4) return;
     from.moved = true;
+    routeMap.moved = true;
     const size = TILE * 2 ** from.view.zoom;
     routeMap.view = { ...from.view, x: from.view.x - (now.x - from.x) / size, y: from.view.y - (now.y - from.y) / size };
     drawRoute();
@@ -314,7 +317,7 @@ function drawRoute() {
   const h = canvas.clientHeight;
   canvas.width = w * dpr;
   canvas.height = h * dpr;
-  if (!routeMap.view) routeMap.view = fitRoute(w, h);
+  if (!routeMap.view || !routeMap.moved) routeMap.view = fitRoute(w, h);
   const ctx = canvas.getContext('2d');
   ctx.scale(dpr, dpr);
   ctx.fillStyle = cssVar('--chrome');
@@ -347,8 +350,13 @@ function drawRoute() {
   const label = (p, text) => {
     ctx.font = '13px Bahnschrift, sans-serif';
     const wide = ctx.measureText(text).width + 10;
-    const x = Math.min(w - wide - 4, Math.max(4, p.x + 11));
-    const y = Math.min(h - 24, Math.max(4, p.y - 26));
+    // Of the places around the point, the one that hides least of the route.
+    const places = [[11, -26], [-wide - 11, -26], [11, 8], [-wide - 11, 8], [-wide / 2, -34], [-wide / 2, 14]].map(([dx, dy]) => {
+      const x = Math.min(w - wide - 4, Math.max(4, p.x + dx));
+      const y = Math.min(h - 24, Math.max(4, p.y + dy));
+      return { x, y, hides: points.filter((q) => q && q.x > x - 4 && q.x < x + wide + 4 && q.y > y - 4 && q.y < y + 24).length };
+    });
+    const { x, y } = places.reduce((best, at) => (at.hides < best.hides ? at : best));
     ctx.fillStyle = cssVar('--panel');
     ctx.fillRect(x, y, wide, 20);
     ctx.fillStyle = cssVar('--ink');

@@ -188,6 +188,10 @@ function renderDrive() {
   renderGraphs(graphs);
 }
 
+// Room beside the line for the scale ends, and for half the dot at the right (CSS px).
+const STRIP_LEFT = 40;
+const STRIP_RIGHT = 6;
+
 function renderGraphs(box) {
   const { rec } = drive;
   const names = rec.o2Layout === '1D' ? O2_1D : O2_13;
@@ -210,7 +214,7 @@ function renderGraphs(box) {
     const move = (ev) => {
       const rect = canvas.getBoundingClientRect();
       const t0 = rec.samples[0].t;
-      const t = t0 + ((ev.clientX - rect.left) / rect.width) * (rec.samples.at(-1).t - t0);
+      const t = t0 + ((ev.clientX - rect.left - STRIP_LEFT) / (rect.width - STRIP_LEFT - STRIP_RIGHT)) * (rec.samples.at(-1).t - t0);
       const i = rec.samples.findIndex((s) => s.t >= t);
       setCursor(i < 0 ? rec.samples.length - 1 : i);
     };
@@ -245,13 +249,14 @@ function drawStrip(spec) {
   const pad = 6 * dpr;
   const t0 = samples[0].t;
   const span = Math.max(1, samples.at(-1).t - t0);
-  const x = (t) => ((t - t0) / span) * w;
+  const left = STRIP_LEFT * dpr;
+  const x = (t) => left + ((t - t0) / span) * (w - left - STRIP_RIGHT * dpr);
   const y = (v) => h - pad - ((v - lo) / (hi - lo)) * (h - 2 * pad);
   ctx.strokeStyle = cssVar('--rule-soft');
   ctx.lineWidth = dpr;
   for (const v of [lo, hi]) {
     ctx.beginPath();
-    ctx.moveTo(0, y(v));
+    ctx.moveTo(left, y(v));
     ctx.lineTo(w, y(v));
     ctx.stroke();
   }
@@ -261,13 +266,11 @@ function drawStrip(spec) {
   ctx.beginPath();
   points.forEach((p, i) => (i && p.t - points[i - 1].t <= GAP_MS * Math.max(1, span / 3600000) ? ctx.lineTo(x(p.t), y(p.v)) : ctx.moveTo(x(p.t), y(p.v))));
   ctx.stroke();
-  // Scale ends, on a patch of panel colour so the line can't hide them.
+  // Scale ends, left of the line.
   ctx.font = `${11 * dpr}px Bahnschrift, sans-serif`;
   const digits = hi - lo < 3 ? 2 : hi - lo < 20 ? 1 : 0;
   for (const [v, base] of [[hi, pad + 9 * dpr], [lo, h - pad - 2 * dpr]]) {
     const text = v.toLocaleString('en-GB', { maximumFractionDigits: digits });
-    ctx.fillStyle = cssVar('--panel');
-    ctx.fillRect(0, base - 10 * dpr, ctx.measureText(text).width + 6 * dpr, 13 * dpr);
     ctx.fillStyle = cssVar('--ink-2');
     ctx.fillText(text, 2 * dpr, base);
   }
