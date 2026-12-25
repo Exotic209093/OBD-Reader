@@ -24,6 +24,11 @@
   --violet: #a77bf3;
   --lamp-off: #39444f;
 
+  /* How much, on the route of a drive: one hue, dim to bright */
+  --heat-0: #33809a;
+  --heat-1: #38c6ec;
+  --heat-2: #e4f8ff;
+
   --red-ink: #ff8a80;
   --amber-ink: #f7c766;
   --green-ink: #74dc95;
@@ -408,6 +413,19 @@ pre, .log { background: var(--chrome); border: 1px solid var(--rule); border-rad
 th.num, td.num { text-align: right; padding-right: 18px; }
 td.num { font-family: var(--display); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .warn-text { color: var(--amber-ink); }
+/* route of a drive */
+.route-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 13.5px; }
+.route-tools label { color: var(--ink-2); }
+.route-tools select { margin-right: 8px; max-width: 100%; }
+.route-pair { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: 18px; align-items: start; }
+.route-box { position: relative; }
+.route-box canvas { width: 100%; height: 420px; display: block; border: 1px solid var(--rule); border-radius: 6px; cursor: crosshair; touch-action: none; }
+.route-credit { position: absolute; right: 1px; bottom: 1px; margin: 0; padding: 2px 8px; font-size: 12.5px; color: var(--ink); background: var(--panel); border-radius: 6px 0; }
+.route-readout { margin: 0; }
+.route-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 10px 0; font: 13.5px var(--display); font-variant-numeric: tabular-nums; }
+.route-bar { width: 180px; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--heat-0), var(--heat-1), var(--heat-2)); }
+.route-key .link { margin-left: 10px; }
+
 .strips { display: grid; gap: 4px; }
 .strip-row { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 14px; align-items: center; }
 .strip-k { font-size: 13px; color: var(--ink-2); }
@@ -583,6 +601,7 @@ button.byte.sel { background: var(--cyan); border-color: var(--cyan); color: #06
   .tiles, .cmp-grid, .charts { grid-template-columns: minmax(0, 1fr); }
   .steps { grid-auto-flow: row; }
   .strip-row { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .route-pair { grid-template-columns: minmax(0, 1fr); }
   main { padding: 14px 14px 32px; }
 }
 

@@ -68,6 +68,8 @@ New views live in their own files (`renderer/drives.js`, `checks.js`, `buying.js
   drive replay), never two scales in one graph. The dashboard's live graph is the older exception.
 - A strip has one line, so it is always cyan and needs no legend; its name and value sit beside it.
 - Gaps in the data are gaps in the line.
+- The route of a drive is coloured by one reading at a time on one hue, dim to bright (`--heat-0` to
+  `--heat-2`), with its scale and the highest value in words below. Not red to green: those mean faults.
 - The fault timeline uses a filled dot (stored), an empty one (not there) and a dash (not read).
   "Not read" must never look like "fixed".
 

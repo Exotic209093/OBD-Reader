@@ -9,6 +9,7 @@ const { LiveSession, samplesToCsv } = require('./live');
 const { buildAdvice } = require('./advice');
 const { History, compareReports, carOf, defaultCarName } = require('./history');
 const { Recordings } = require('./recordings');
+const { MapTiles } = require('./mapTiles');
 const { Settings } = require('./settings');
 const { Watcher } = require('./drive');
 const { CheckRun, checkById, checkList } = require('./checks');
@@ -39,6 +40,7 @@ let live = null;
 let check = null; // the CheckRun of the running live session, if it is one
 let history;
 let recordings;
+let mapTiles;
 let settings;
 let codingStore;
 let exploreStore;
@@ -595,6 +597,24 @@ ipcMain.handle('check:skip', () => {
 
 ipcMain.handle('recordings:list', () => recordings.list().map(withDriveName));
 ipcMain.handle('recordings:load', (_e, id) => withDriveName(recordings.load(id)));
+const MAX_GPX_BYTES = 60 * 1024 * 1024;
+ipcMain.handle('recordings:addGps', async (_e, id) => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+    title: 'Choose the GPX file from your phone',
+    properties: ['openFile'],
+    filters: [{ name: 'GPS track (GPX)', extensions: ['gpx'] }, { name: 'All files', extensions: ['*'] }],
+  });
+  if (canceled || !filePaths.length) return null;
+  if (fs.statSync(filePaths[0]).size > MAX_GPX_BYTES) throw new Error('That file is too big to be one drive.');
+  recordings.addGps(id, fs.readFileSync(filePaths[0], 'utf8'));
+  return withDriveName(recordings.load(id));
+});
+ipcMain.handle('recordings:removeGps', (_e, id) => {
+  recordings.removeGps(id);
+  return withDriveName(recordings.load(id));
+});
+// Street map pictures, only after the user presses "Show streets" (see mapTiles.js).
+ipcMain.handle('map:tile', (_e, z, x, y) => mapTiles.get(z, x, y));
 ipcMain.handle('recordings:remove', (_e, id) => recordings.remove(id));
 ipcMain.handle('recordings:saveCsv', async (_e, id) => {
   const csv = recordings.csv(id);
@@ -711,6 +731,7 @@ process.on('uncaughtException', (err) => {
 app.whenReady().then(() => {
   history = new History(path.join(app.getPath('userData'), DEMO ? 'history-demo' : 'history'));
   recordings = new Recordings(path.join(app.getPath('userData'), DEMO ? 'recordings-demo' : 'recordings'));
+  mapTiles = new MapTiles(path.join(app.getPath('userData'), 'map-tiles'));
   // Miles for the countries that drive in them; changed on the Live data view.
   const miles = /-(GB|US|LR|MM)$/i.test(app.getLocale()) || /^(GB|US)$/i.test(app.getLocaleCountryCode());
   settings = new Settings(path.join(app.getPath('userData'), 'settings.json'), { units: miles ? 'mph' : 'km' });

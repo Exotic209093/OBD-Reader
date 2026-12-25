@@ -32,6 +32,10 @@ contextBridge.exposeInMainWorld('obd', {
   recordings: () => ipcRenderer.invoke('recordings:list'),
   recording: (id) => ipcRenderer.invoke('recordings:load', id),
   removeRecording: (id) => ipcRenderer.invoke('recordings:remove', id),
+  // The route of a drive, from a phone's GPS file. addGps opens the file picker.
+  addGps: (id) => ipcRenderer.invoke('recordings:addGps', id),
+  removeGps: (id) => ipcRenderer.invoke('recordings:removeGps', id),
+  mapTile: (z, x, y) => ipcRenderer.invoke('map:tile', z, x, y),
   saveRecordingCsv: (id) => ipcRenderer.invoke('recordings:saveCsv', id),
 
   settings: () => ipcRenderer.invoke('settings:get'),
