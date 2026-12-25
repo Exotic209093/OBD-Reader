@@ -1140,7 +1140,7 @@ const GAUGES = [
   { key: 'torque', label: 'Torque', unit: 'Nm', fmt: (v) => Math.round(v) },
   { key: 'torqueRequest', label: 'Torque asked for', unit: 'Nm', fmt: (v) => Math.round(v) },
   { key: 'wastegate', label: 'Wastegate', unit: '%', fmt: (v) => Math.round(v) },
-  { key: 'turboSpeed', label: 'Turbo speed', unit: 'thousand rpm', fmt: (v) => Math.round(v) },
+  { key: 'turboSpeed', label: 'Turbo speed', unit: 'rpm', fmt: (v) => `${Math.round(v)}k` },
 ];
 
 // Oxygen sensor names by PID for the usual (PID 13) layout; live:info says
@@ -1176,8 +1176,6 @@ function drawChart(canvas, lines, { min = 0, max, window: span = 60000, guides =
   const all = lines.flatMap((l) => l.points);
   const top = Math.max(max, ...all.map((p) => p.v));
   const y = (v) => h - ((v - min) / (top - min)) * h;
-  ctx.fillStyle = cssVar('--ink-2');
-  ctx.font = `${11 * dpr}px Bahnschrift, sans-serif`;
   for (const g of guides) {
     ctx.setLineDash([4 * dpr, 4 * dpr]);
     ctx.strokeStyle = cssVar('--rule');
@@ -1186,7 +1184,6 @@ function drawChart(canvas, lines, { min = 0, max, window: span = 60000, guides =
     ctx.lineTo(w, y(g));
     ctx.stroke();
     ctx.setLineDash([]);
-    ctx.fillText(`${g}`, 2 * dpr, y(g) - 3 * dpr);
   }
   // The newest reading is "now" (the demo's clock can run faster than real time).
   const now = Math.max(...all.map((p) => p.t), 0);
@@ -1204,6 +1201,14 @@ function drawChart(canvas, lines, { min = 0, max, window: span = 60000, guides =
       else ctx.lineTo(x, y(p.v));
     });
     ctx.stroke();
+  }
+  // Labels last, on a patch of panel colour, so a line can't cross them.
+  ctx.font = `${11 * dpr}px Bahnschrift, sans-serif`;
+  for (const g of guides) {
+    ctx.fillStyle = cssVar('--panel');
+    ctx.fillRect(0, y(g) - 14 * dpr, ctx.measureText(`${g}`).width + 6 * dpr, 13 * dpr);
+    ctx.fillStyle = cssVar('--ink-2');
+    ctx.fillText(`${g}`, 2 * dpr, y(g) - 3 * dpr);
   }
 }
 
