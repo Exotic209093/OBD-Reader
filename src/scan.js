@@ -221,15 +221,16 @@ const hex2 = (n) => n.toString(16).toUpperCase().padStart(2, '0');
 const SNAPSHOT_PIDS = [
   0x03, 0x04, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0d, 0x0e, 0x0f, 0x10, 0x11,
   0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1f, 0x21,
-  0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2f, 0x30, 0x31, 0x33,
-  0x3c, 0x3d, 0x42, 0x46, 0x4d, 0x4e, 0x51, 0x5c,
+  0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2f, 0x30, 0x31, 0x33,
+  0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x3a, 0x3b,
+  0x3c, 0x3d, 0x42, 0x44, 0x46, 0x4d, 0x4e, 0x51, 0x5c, 0x63,
 ];
 
-// Which mode 01 PIDs the car supports: the 01 00 reply, then 01 20 and 01 40
-// when the previous range says there is more.
+// Which mode 01 PIDs the car supports: the 01 00 reply, then 01 20, 01 40 ...
+// as long as the previous range says there is more.
 async function readSupported(elm, first, framing) {
   const supported = d.parseSupported(first, 0x00, framing);
-  for (const base of [0x20, 0x40]) {
+  for (const base of [0x20, 0x40, 0x60, 0x80]) {
     if (!supported.has(base)) break;
     for (const pid of d.parseSupported(await elm.send(`01${hex2(base)}`, 10000), base, framing)) supported.add(pid);
   }
@@ -275,7 +276,8 @@ function carKeyFor(report) {
   const parts = [
     report.protocol && report.protocol.number,
     ...(report.ecus || []).map((x) => x.id),
-    ...(e.supported || []).map(hex2),
+    // Up to 60 only: what was read when the first keys were made.
+    ...(e.supported || []).filter((p) => p <= 0x60).map(hex2),
     ...((e.info && e.info.calibrations) || []).map((c) => c.text),
   ];
   let h = 5381;
@@ -294,11 +296,12 @@ const STN_ID = /\bSTN\d{4}/i;
 
 const refuse = (cmd, why) => Object.assign(new Error(`Refusing to send ${cmd}: ${why}`), { code: 'REFUSED' });
 
-// Service bytes of a car-bound command, or null if it isn't plain hex. With
+// Service bytes of a car-bound command, or null if it isn't plain hex. A plain
+// request may end in the number of reply frames to wait for ("010C 1"). With
 // ATCAF0 the command is a raw frame: only single frames pass, and the service
 // follows the ISO-TP length byte. Longer requests go through sendPayload().
 function payloadOf(cmd, caf) {
-  const bytes = isotp.fromHex(cmd);
+  const bytes = isotp.fromHex(caf ? cmd.replace(/ [1-9A-F]$/i, '') : cmd);
   if (!bytes || caf) return bytes;
   const len = bytes[0] & 0x0f;
   if (bytes[0] >> 4 !== 0 || !len || len > bytes.length - 1) return null;
@@ -401,14 +404,16 @@ function recorder(elm, transcript, allowed = READ_SIDS) {
     // on STN adapters (detected once with STI) or manual ISO-TP frames.
     // UNVERIFIED on hardware: the STPX syntax below is from the STN manual and
     // has not been tried on the OBDLink yet.
-    async sendPayload(hex, timeoutMs = 15000) {
+    // frames: reply frames to wait for (null: the adapter decides when the reply
+    // is over). Left out, it waits for one, which is all a write answers with.
+    async sendPayload(hex, timeoutMs = 15000, { frames } = {}) {
       const bytes = isotp.fromHex(hex);
       if (!permitted(bytes)) throw refuse(hex, 'service not allowed here');
       if (bytes.length > isotp.MAX_LENGTH) throw refuse(hex, 'request too long');
       if (!caf) await rec.send('ATCAF1');
-      if (bytes.length <= 7) return exchange(isotp.toHex(bytes), timeoutMs);
+      if (bytes.length <= 7) return exchange(`${isotp.toHex(bytes)}${frames && frames < 16 ? ` ${frames.toString(16).toUpperCase()}` : ''}`, timeoutMs);
       if (stn === null) await rec.send('STI');
-      if (stn) return exchange(`STPX H:${header}, D:${isotp.toHex(bytes)}, R:1`, timeoutMs);
+      if (stn) return exchange(`STPX H:${header}, D:${isotp.toHex(bytes)}${frames === null ? '' : `, R:${frames || 1}`}`, timeoutMs);
       return sendFrames(bytes, timeoutMs);
     },
     // Send an adapter setting only if it isn't already in effect.

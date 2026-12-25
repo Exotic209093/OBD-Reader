@@ -220,7 +220,8 @@ const o2Volts = ([a]) => a / 200;
 const lambda = ([a, b]) => ((a * 256 + b) * 2) / 65536;
 const catTemp = ([a, b]) => (a * 256 + b) / 10 - 40;
 
-// Mode 01/02 PIDs this app decodes. pid: [bytes, key, decode]
+// Mode 01/02 PIDs this app decodes. pid: [bytes, key, decode]. A null key means
+// decode returns several values: { key: value }.
 // Oxygen sensor keys are by PID (o2_14 ...) since which bank/sensor a PID is
 // depends on PID 13 vs 1D; o2Label() names them.
 const PIDS = {
@@ -250,6 +251,7 @@ const PIDS = {
   0x1c: [1, 'obdStandard', ([a]) => OBD_STANDARDS[a] || `Type ${a}`],
   0x1f: [2, 'runtime', ([a, b]) => a * 256 + b],
   0x21: [2, 'distanceMil', ([a, b]) => a * 256 + b],
+  0x23: [2, 'railPressure', ([a, b]) => (a * 256 + b) / 10], // bar
   0x24: [4, 'lambda_24', lambda],
   0x25: [4, 'lambda_25', lambda],
   0x26: [4, 'lambda_26', lambda],
@@ -264,6 +266,14 @@ const PIDS = {
   0x30: [1, 'warmupsSinceClear', ([a]) => a],
   0x31: [2, 'distanceSinceClear', ([a, b]) => a * 256 + b],
   0x33: [1, 'baro', ([a]) => a],
+  0x34: [4, 'lambda_34', lambda],
+  0x35: [4, 'lambda_35', lambda],
+  0x36: [4, 'lambda_36', lambda],
+  0x37: [4, 'lambda_37', lambda],
+  0x38: [4, 'lambda_38', lambda],
+  0x39: [4, 'lambda_39', lambda],
+  0x3a: [4, 'lambda_3A', lambda],
+  0x3b: [4, 'lambda_3B', lambda],
   0x3c: [2, 'catTemp1', catTemp],
   0x3d: [2, 'catTemp2', catTemp],
   0x42: [2, 'voltage', ([a, b]) => (a * 256 + b) / 1000],
@@ -271,12 +281,24 @@ const PIDS = {
   0x44: [2, 'lambdaCommanded', ([a, b]) => ((a * 256 + b) * 2) / 65536],
   0x45: [1, 'throttleRelative', ([a]) => (a * 100) / 255],
   0x46: [1, 'ambient', ([a]) => a - 40],
+  0x47: [1, 'throttleB', ([a]) => (a * 100) / 255],
   0x49: [1, 'pedal', ([a]) => (a * 100) / 255],
+  0x4a: [1, 'pedalE', ([a]) => (a * 100) / 255],
+  0x4c: [1, 'throttleCommanded', ([a]) => (a * 100) / 255],
   0x4d: [2, 'timeMil', ([a, b]) => a * 256 + b],
   0x4e: [2, 'timeSinceClear', ([a, b]) => a * 256 + b],
+  // Highest values the car can report; 0 = the usual ones. Only the pressure is used (kPa).
+  0x4f: [4, null, (b) => (b[3] ? { mapMax: b[3] * 10 } : {})],
   0x51: [1, 'fuelType', ([a]) => FUEL_TYPES[a] || `Type ${a}`],
   0x5c: [1, 'oilTemp', ([a]) => a - 40],
   0x5e: [2, 'fuelRate', ([a, b]) => (a * 256 + b) / 20],
+  0x61: [1, 'torqueRequestPct', ([a]) => a - 125],
+  0x62: [1, 'torquePct', ([a]) => a - 125],
+  0x63: [2, 'torqueReference', ([a, b]) => a * 256 + b],
+  // Fuel rail: byte A says which of the values are real.
+  0x6d: [11, null, (b) => ({ ...(b[0] & 1 ? { railTarget: (b[1] * 256 + b[2]) / 10 } : {}), ...(b[0] & 2 ? { railPressure: (b[3] * 256 + b[4]) / 10 } : {}) })],
+  // Manifold pressure that isn't limited to 255 kPa.
+  0x87: [5, null, (b) => (b[0] & 1 ? { map: (b[1] * 256 + b[2]) / 32 } : {})],
 };
 
 // Bank/sensor names for the oxygen sensor PIDs. PID 13 layout (two banks of
@@ -285,12 +307,12 @@ const PIDS = {
 const O2_LAYOUT_13 = ['Bank 1 sensor 1', 'Bank 1 sensor 2', 'Bank 1 sensor 3', 'Bank 1 sensor 4', 'Bank 2 sensor 1', 'Bank 2 sensor 2', 'Bank 2 sensor 3', 'Bank 2 sensor 4'];
 const O2_LAYOUT_1D = ['Bank 1 sensor 1', 'Bank 1 sensor 2', 'Bank 2 sensor 1', 'Bank 2 sensor 2', 'Bank 3 sensor 1', 'Bank 3 sensor 2', 'Bank 4 sensor 1', 'Bank 4 sensor 2'];
 
-// key like 'o2_14' or 'lambda_24' -> 'Bank 1 sensor 1'
+// key like 'o2_14', 'lambda_24' or 'lambda_34' -> 'Bank 1 sensor 1'
 function o2Label(key, layout = '13') {
   const m = /^(o2|lambda)_([0-9A-F]{2})$/i.exec(key);
   if (!m) return null;
-  const base = m[1] === 'o2' ? 0x14 : 0x24;
-  const i = parseInt(m[2], 16) - base;
+  const pid = parseInt(m[2], 16);
+  const i = pid - (m[1] === 'o2' ? 0x14 : pid >= 0x34 ? 0x34 : 0x24);
   return (layout === '1D' ? O2_LAYOUT_1D : O2_LAYOUT_13)[i] || null;
 }
 
@@ -307,7 +329,8 @@ function parsePids(raw, framing = 'can11') {
       const bytes = m.data.slice(i + 1, i + 1 + len);
       if (bytes.length < len) break;
       // First answer wins: with several ECUs answering, the engine is first.
-      if (!(key in out)) out[key] = fn(bytes);
+      const got = key === null ? fn(bytes) : { [key]: fn(bytes) };
+      for (const [k, v] of Object.entries(got)) if (!(k in out)) out[k] = v;
       i += 1 + len;
     }
   }

@@ -92,6 +92,29 @@ function lapSpeed(s) {
   return 0;
 }
 
+// What a Simos 18 engine computer adds (measures.js).
+const simos = (t, { rpm, load, pull, slowing, map }) => ({
+  hardware: '06K907425B ',
+  map,
+  mapTarget: pull ? 200 : map,
+  chargePressure: Math.max(100, map + 4),
+  chargePressureTarget: pull ? 205 : 100,
+  railPressure: (pull ? 196 : 90) + 3 * wave(t, 2),
+  railTarget: pull ? 200 : 90,
+  lambda: slowing ? 2 : pull ? 0.86 : 1 + 0.01 * wave(t, 1.3),
+  knock1: 0,
+  knock2: 0,
+  knock3: pull ? -1.5 : 0,
+  knock4: 0,
+  wastegate: pull ? 62 : 10,
+  wastegateTarget: pull ? 60 : 10,
+  torque: slowing ? -20 : load * 3.7,
+  torqueRequest: slowing ? -20 : load * 3.8,
+  turboSpeed: pull ? 140 : 40,
+  injectionTime: load / 22,
+  oilTemp: Math.min(96, 70 + t / 8),
+});
+
 const SCENARIOS = {
   // Live data in the demo.
   drive(t) {
@@ -110,6 +133,7 @@ const SCENARIOS = {
       fuelSystem: slowing ? DECEL : CLOSED,
       coolant: Math.min(91, 78 + t / 6),
       misfires: [Math.floor(t / 11), 0, 0, 0],
+      ...simos(t, { rpm, load, pull, slowing, map: pull ? 195 : slowing ? 28 : v > 0 ? 72 : 34 }),
     });
   },
   battery(t) {

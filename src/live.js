@@ -5,9 +5,13 @@
 //
 // Read-only: requests go through scan.js's recorder(), so only READ_SIDS can
 // reach the car.
+//
+// Plain sessions on CAN cars log everything the car offers: see fullLog.js.
+// What is below is for guided checks and for K-line and J1850 cars.
 const d = require('./decode');
 const { init, link, recorder, readVehicleInfo, carKeyFor } = require('./scan');
 const { profileForVin } = require('./makes');
+const { FullLog } = require('./fullLog');
 
 const { PIDS, parsePids } = d;
 
@@ -55,6 +59,16 @@ class LiveSession {
     }
   }
 
+  // For adapter commands that don't go through ask(): a timeout is "no reply".
+  async quiet(run) {
+    try {
+      return await run();
+    } catch (err) {
+      if (/^Timeout/.test(err.message)) return '';
+      throw err;
+    }
+  }
+
   async request(pids) {
     if (!pids.length) return {};
     if (this.multi && d.isCan(this.framing)) {
@@ -81,10 +95,12 @@ class LiveSession {
     return typeof voltage === 'number' ? { voltage } : {};
   }
 
-  async misfires() {
+  // from, count: only some of the cylinders (0 = the first).
+  async misfires(from = 0, count = 8) {
     if (!d.isCan(this.framing)) return [];
     const counts = [];
-    for (const [i, mid] of [0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9].entries()) {
+    for (let i = from; i < Math.min(8, from + count); i++) {
+      const mid = 0xa2 + i;
       const m = d.parseMisfire(await this.ask(`06${hex(mid)}`, 3000), mid, this.framing);
       if (!m) break;
       counts.push({ cylinder: i + 1, current: m.current, recent: m.recent });
@@ -109,7 +125,7 @@ class LiveSession {
       probe = await this.elm.send('0100', 3000);
     }
     const supported = d.parseSupported(probe, 0x00, this.framing);
-    for (const base of [0x20, 0x40]) {
+    for (const base of [0x20, 0x40, 0x60, 0x80]) {
       if (!supported.has(base)) break;
       for (const p of d.parseSupported(await this.elm.send(`01${hex(base)}`, 4000), base, this.framing)) supported.add(p);
     }
@@ -124,12 +140,16 @@ class LiveSession {
       this.voltage = this.plan.voltage || null;
       return this.info(l, { can, vin, monitor, ecus, supported });
     }
+    if (can) {
+      this.full = new FullLog(this, supported, profileForVin(vin).id);
+      const info = await this.info(l, { can, vin, monitor, ecus, supported });
+      return { ...info, logging: await this.full.prepare() };
+    }
     // K-line: the oxygen sensors ride with the fast list (they switch quickly
     // and are the main reason to watch live data on an older car).
-    this.fast = [...FAST, ...(can ? [] : O2_PIDS)].filter(has).filter((p) => PIDS[p]);
-    this.slow = [...SLOW, ...(can ? O2_PIDS : [])].filter(has).filter((p) => PIDS[p]);
-    if (!can) this.slow = this.slow.slice(0, SLOW_KLINE);
-    this.misfireEvery = can ? 20 : 0;
+    this.fast = [...FAST, ...O2_PIDS].filter(has).filter((p) => PIDS[p]);
+    this.slow = SLOW.filter(has).filter((p) => PIDS[p]).slice(0, SLOW_KLINE);
+    this.misfireEvery = 0;
     this.voltage = this.slow.includes(0x42) ? null : 'slow';
     return this.info(l, { can, vin, monitor, ecus, supported });
   }
@@ -159,6 +179,7 @@ class LiveSession {
     this.running = true;
     const info = await this.connect();
     if (this.onInfo) this.onInfo(info);
+    if (this.full) return this.full.run();
     const { baro = 101 } = this.fast.includes(0x0b) ? await this.request([0x33]) : {};
     let tick = 0;
     let slow = {};
@@ -199,6 +220,13 @@ class LiveSession {
 
 // Recorded live samples -> CSV, one row per sample, misfires as this-drive counts.
 const CSV_COLUMNS = ['rpm', 'speed', 'boost', 'throttle', 'load', 'coolant', 'iat', 'voltage', 'timing', 'stft', 'ltft', 'maf', 'stft2', 'ltft2', 'oilTemp', 'ambient'];
+// Columns full logging adds, in this order; ones the car doesn't have are left out.
+const EXTRA_COLUMNS = [
+  'boostTarget', 'chargeBoost', 'chargeBoostTarget', 'map', 'mapTarget', 'lambda', 'lambdaCommanded', 'railPressure', 'railTarget',
+  'knock1', 'knock2', 'knock3', 'knock4', 'torque', 'torqueRequest', 'wastegate', 'wastegateTarget', 'turboSpeed', 'injectionTime',
+];
+// Never columns: already there under another name.
+const NOT_COLUMNS = new Set(['chargePressure', 'chargePressureTarget', 'fuelSystem']);
 
 function samplesToCsv(samples) {
   // Not Math.max(...samples): a long drive has more samples than a call takes arguments.
@@ -207,14 +235,22 @@ function samplesToCsv(samples) {
   const seen = new Set();
   for (const s of samples) for (const k of Object.keys(s.values)) if (/^(o2|lambda)_/.test(k)) seen.add(k);
   const o2 = [...seen].sort();
+  const others = new Set();
+  let fuelSystem = false;
+  for (const s of samples) {
+    if (s.values.fuelSystem !== undefined) fuelSystem = true;
+    for (const [k, v] of Object.entries(s.values)) if (typeof v === 'number' && !seen.has(k) && !CSV_COLUMNS.includes(k) && !NOT_COLUMNS.has(k)) others.add(k);
+  }
+  const extra = [...EXTRA_COLUMNS.filter((k) => others.has(k)), ...[...others].filter((k) => !EXTRA_COLUMNS.includes(k)).sort()];
+  const text = (v) => (v === undefined || v === null ? '' : `"${String(v).replace(/"/g, '""')}"`);
   const num = (v, dp = 2) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v * 10 ** dp) / 10 ** dp) : '');
-  const rows = [['time', ...CSV_COLUMNS, ...o2, ...cyl.map((n) => `misfires_cyl${n}`)].join(',')];
+  const rows = [['time', ...CSV_COLUMNS, ...extra, ...(fuelSystem ? ['fuelSystem'] : []), ...o2, ...cyl.map((n) => `misfires_cyl${n}`)].join(',')];
   for (const s of samples) {
     const mf = cyl.map((n) => {
       const m = (s.misfires || []).find((x) => x.cylinder === n);
       return num(m && m.current);
     });
-    rows.push([new Date(s.t).toISOString(), ...CSV_COLUMNS.map((k) => num(s.values[k])), ...o2.map((k) => num(s.values[k], 3)), ...mf].join(','));
+    rows.push([new Date(s.t).toISOString(), ...CSV_COLUMNS.map((k) => num(s.values[k])), ...extra.map((k) => num(s.values[k], 3)), ...(fuelSystem ? [text(s.values.fuelSystem)] : []), ...o2.map((k) => num(s.values[k], 3)), ...mf].join(','));
   }
   return `${rows.join('\r\n')}\r\n`;
 }

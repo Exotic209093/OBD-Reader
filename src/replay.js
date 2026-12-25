@@ -2,6 +2,7 @@
 // Used by tests and by `npm start -- --demo`.
 const isotp = require('./isotp');
 const { toPids } = require('./demoEngine');
+const { SIMOS18, encode } = require('./measures');
 
 const R = (...lines) => lines.join('\r');
 const h2 = (b) => b.toString(16).toUpperCase().padStart(2, '0');
@@ -102,6 +103,13 @@ function formatPids(raw, pids, framing = 'can11') {
     lines.push(`7E8 2${(n & 0xf).toString(16).toUpperCase()} ${data.slice(i, i + 7).map(h2).join(' ')}`);
   }
   return R(...lines);
+}
+
+// One payload from the engine as the adapter prints it (headers on).
+function engineFrames(payload) {
+  const frames = isotp.segment(payload, 0xaa);
+  if (frames.length === 1) frames[0] = frames[0].slice(0, 1 + payload.length);
+  return R(...frames.map((f) => `7E8 ${f.map(h2).join(' ')}`));
 }
 
 // Simulated engine for the live dashboard demo (not recorded data). The
@@ -380,12 +388,32 @@ class ReplayElm {
     const now = this.engine((this.clock() - this.startedAt) / 1000);
     if (cmd === 'ATRV') return typeof now.voltage === 'number' ? `${now.voltage.toFixed(1)}V` : null;
     if (/^01(?!00$|20$|40$|01$)(?:[0-9A-F]{2})+$/.test(cmd)) return now.rpm === null ? 'NO DATA' : formatPids(toPids(now), pidList(cmd), this.framing);
+    const read = this.framing === 'can11' && now.rpm !== null ? this.measuringValues(cmd, now) : null;
+    if (read !== null) return read;
     const mid = this.framing === 'can11' ? (cmd.match(/^06A([2-9])$/) || [])[1] : null;
     if (!mid || !now.misfires) return null;
     const count = now.misfires[Number(mid) - 2];
     if (count === undefined) return 'NO DATA';
     const [hi, lo] = [h2(count >> 8), h2(count & 0xff)];
     return R(`7E8 10 13 46 A${mid} 0B 24 00 01`, `7E8 21 00 00 FF FF A${mid} 0C 24`, `7E8 22 ${hi} ${lo} 00 00 FF FF AA`);
+  }
+
+  // Service 22 on the simulated engine: its hardware number and the Simos 18
+  // values the scenario has, plain or as one long STPX request.
+  measuringValues(cmd, now) {
+    const px = cmd.match(/^STPX H:7E0, D:(22(?:[0-9A-F]{4})+)(?:, R:\d+)?$/);
+    if (px && !/STN/.test(this.replies.STI || '')) return null;
+    const hex = px ? px[1] : this.header === '7E0' && /^22(?:[0-9A-F]{4}){1,3}$/.test(cmd) ? cmd : null;
+    if (!hex || !now.hardware) return null;
+    const out = [0x62];
+    for (const id of hex.slice(2).match(/.{4}/g)) {
+      const did = parseInt(id, 16);
+      const spec = SIMOS18.find((x) => x.did === did);
+      if (did === 0xf191) out.push(0xf1, 0x91, ...Buffer.from(now.hardware));
+      else if (spec && typeof now[spec.key] === 'number') out.push(did >> 8, did & 0xff, ...encode(spec, now[spec.key]));
+      else return '7E8 03 7F 22 31';
+    }
+    return engineFrames(out);
   }
 
   // Replay a scan saved with its transcript ([header, command, reply] rows).
@@ -405,6 +433,8 @@ class ReplayElm {
 
   async send(cmd) {
     if (this.delayMs) await new Promise((r) => setTimeout(r, this.delayMs));
+    // "010C 1": the count of frames to wait for changes nothing here.
+    if (this.caf) cmd = cmd.replace(/^((?:[0-9A-F]{2})+) [1-9A-F]$/, '$1');
     let out;
     const simulated = () => (out = this.simulate(cmd)) !== null;
     if (cmd.startsWith('ATSH')) {
