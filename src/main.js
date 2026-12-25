@@ -559,6 +559,7 @@ ipcMain.handle('live:start', async (_e, portPath, options = {}) => {
       protocol: info.name,
       ignition: info.ignition,
       o2Layout: info.o2Layout,
+      ...(info.logging ? { logging: info.logging } : {}),
     });
     if (def) check = new CheckRun(def.id, info, { units });
     sendToUi('live:info', { ...info, adapter: portPath, carName: withDriveName({ car: info.carKey, vin: info.vin, make: info.make, protocol: info.name }).carName });

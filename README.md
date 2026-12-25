@@ -65,6 +65,10 @@ the engine light and code counts, and holds **Scan car**. The sidebar has:
 - **Guided checks** – step-by-step tests that tell you what to do, watch the engine and explain the
   result: battery and charging, warm-up and thermostat, fuel mixture (air leaks, fuel supply), oxygen
   sensors and catalytic converter, misfires, and an acceleration timer. Read-only.
+- **Full logging** – on CAN cars a live session logs every live value the car offers, including fuel rail
+  pressure, lambda and what the engine asked for. On VW Group engines with a Simos 18 computer it also reads
+  boost above the standard 255 kPa limit, requested boost, timing pulled per cylinder, torque and wastegate
+  (read-only; from public logging lists, not yet confirmed on a car).
 - **Drives** – every live session is recorded by itself: trip summary (distance, speeds, idling, rough
   fuel economy), alerts (overheating, not charging, misfires, mixture), acceleration times, and a replay
   you can move through. **Save CSV** exports every reading. Saved in `%APPDATA%/obd-reader/recordings`.

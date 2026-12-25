@@ -1,6 +1,6 @@
 {
   "name": "obd-reader",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "OBD-II and VAG UDS fault scanner for ELM327/OBDLink cables: read-only scans, opt-in code clearing, live data and history",
   "main": "src/main.js",
   "private": true,

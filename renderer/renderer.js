@@ -1129,6 +1129,18 @@ const GAUGES = [
   { key: 'stft2', label: 'Short trim, bank 2', unit: '%', fmt: (v) => v.toFixed(1), warn: (v) => Math.abs(v) > 10 },
   { key: 'ltft2', label: 'Long trim, bank 2', unit: '%', fmt: (v) => v.toFixed(1), warn: (v) => Math.abs(v) > 10 },
   { key: 'maf', label: 'Air flow', unit: 'g/s', fmt: (v) => v.toFixed(1) },
+  // Full logging; low: the lowest value is the one to watch.
+  { key: 'boostTarget', label: 'Boost asked for', unit: 'bar', fmt: (v) => v.toFixed(2) },
+  { key: 'chargeBoost', label: 'Boost before throttle', unit: 'bar', fmt: (v) => v.toFixed(2) },
+  { key: 'railPressure', label: 'Fuel rail pressure', unit: 'bar', fmt: (v) => Math.round(v) },
+  { key: 'railTarget', label: 'Rail pressure asked for', unit: 'bar', fmt: (v) => Math.round(v) },
+  { key: 'lambda', label: 'Mixture (lambda)', unit: '', fmt: (v) => v.toFixed(2) },
+  { key: 'lambdaCommanded', label: 'Mixture asked for', unit: '', fmt: (v) => v.toFixed(2) },
+  ...[1, 2, 3, 4].map((n) => ({ key: `knock${n}`, label: `Timing pulled, cyl ${n}`, unit: '°', low: true, fmt: (v) => v.toFixed(1), warn: (v) => v <= -3 })),
+  { key: 'torque', label: 'Torque', unit: 'Nm', fmt: (v) => Math.round(v) },
+  { key: 'torqueRequest', label: 'Torque asked for', unit: 'Nm', fmt: (v) => Math.round(v) },
+  { key: 'wastegate', label: 'Wastegate', unit: '%', fmt: (v) => Math.round(v) },
+  { key: 'turboSpeed', label: 'Turbo speed', unit: 'thousand rpm', fmt: (v) => Math.round(v) },
 ];
 
 // Oxygen sensor names by PID for the usual (PID 13) layout; live:info says
@@ -1139,7 +1151,7 @@ const O2_1D = { o2_14: 'Bank 1 sensor 1', o2_15: 'Bank 1 sensor 2', o2_16: 'Bank
 // samples: every reading of the current/last session, for Save CSV (about 2
 // hours at the usual rate before the oldest are dropped).
 const MAX_SAMPLES = 20000;
-const liveState = { running: false, series: { rpm: [], boost: [] }, o2: {}, o2Names: O2_13, peaks: {}, lastMisfires: {}, samples: [], sawMisfires: false, check: null, saved: null };
+const liveState = { running: false, series: { rpm: [], boost: [], boostTarget: [] }, o2: {}, o2Names: O2_13, peaks: {}, lastMisfires: {}, samples: [], sawMisfires: false, check: null, saved: null };
 
 function buildGauges() {
   fill($('gauges'),
@@ -1244,10 +1256,10 @@ function onLiveData({ t, values, misfires }) {
     box.querySelector('.v').firstChild.textContent = g.fmt(v);
     box.classList.toggle('warn', Boolean(g.warn && g.warn(v)));
     const peak = liveState.peaks[g.key];
-    if (peak === undefined || v > peak) liveState.peaks[g.key] = v;
-    box.querySelector('.peak').textContent = `Highest ${g.fmt(liveState.peaks[g.key])}`;
+    if (peak === undefined || (g.low ? v < peak : v > peak)) liveState.peaks[g.key] = v;
+    box.querySelector('.peak').textContent = `${g.low ? 'Lowest' : 'Highest'} ${g.fmt(liveState.peaks[g.key])}`;
   }
-  for (const key of ['rpm', 'boost']) {
+  for (const key of ['rpm', 'boost', 'boostTarget']) {
     if (values[key] === undefined) continue;
     const s = liveState.series[key];
     s.push({ t, v: values[key] });
@@ -1255,7 +1267,15 @@ function onLiveData({ t, values, misfires }) {
   }
   $('chart-boost-wrap').hidden = !liveState.series.boost.length;
   drawChart($('chart-rpm'), [{ points: liveState.series.rpm, colour: SERIES[0] }], { max: 4000 });
-  if (liveState.series.boost.length) drawChart($('chart-boost'), [{ points: liveState.series.boost, colour: SERIES[1] }], { min: -1, max: 1.5, guides: [0] });
+  const target = liveState.series.boostTarget;
+  if (liveState.series.boost.length) drawChart($('chart-boost'), [...(target.length ? [{ points: target, colour: SERIES[3] }] : []), { points: liveState.series.boost, colour: SERIES[1] }], { min: -1, max: 1.5, guides: [0] });
+  if (target.length) {
+    fill($('boost-legend'), ...[['Boost', 1], ['Asked for', 3]].map(([label, i]) => {
+      const s = el('span', {}, label);
+      s.style.setProperty('--c', SERIES[i]);
+      return s;
+    }));
+  } else fill($('boost-legend'));
 
   // Oxygen sensors (narrowband volts): the main thing to watch on an older car.
   const o2Keys = Object.keys(values).filter((k) => /^o2_/.test(k)).sort();
@@ -1291,10 +1311,17 @@ function onLiveData({ t, values, misfires }) {
   }
 }
 
+// What full logging found on this car.
+function loggingText(l) {
+  if (!l) return '';
+  const extra = l.engineValues ? ` Also logging ${l.engineValues} values straight from the ${l.engine} engine computer.` : '';
+  return `${extra}${l.mapLimit ? ` This car's boost reading stops at about ${((l.mapLimit - 100) / 100).toFixed(2)} bar.` : ''}`;
+}
+
 function onLiveInfo(info) {
   liveState.o2Names = info.o2Layout === '1D' ? O2_1D : O2_13;
   const slow = !/CAN/.test(info.name);
-  $('live-meta').textContent = `Connected over ${info.name}.${slow ? ' This protocol sends one value at a time, so readings update about once a second.' : ''}`;
+  $('live-meta').textContent = `Connected over ${info.name}.${slow ? ' This protocol sends one value at a time, so readings update about once a second.' : ''}${loggingText(info.logging)}`;
   $('live-misfire-sect').hidden = slow;
   knownCar = info.carKey;
   // The strip names the car on the cable, not the last one scanned.
@@ -1336,7 +1363,7 @@ async function startLive(check = null) {
   fill($('live-alerts'));
   $('live-alerts').hidden = true;
   $('live-open').hidden = true;
-  liveState.series = { rpm: [], boost: [] };
+  liveState.series = { rpm: [], boost: [], boostTarget: [] };
   liveState.o2 = {};
   liveState.peaks = {};
   liveState.lastMisfires = {};
@@ -1386,7 +1413,8 @@ window.obd.onLiveStopped(({ recording }) => {
 
 async function saveLiveCsv() {
   try {
-    const file = await window.obd.saveLiveCsv(liveState.samples);
+    // The recording has every reading; this page only keeps the latest ones.
+    const file = liveState.saved ? await window.obd.saveRecordingCsv(liveState.saved.id) : await window.obd.saveLiveCsv(liveState.samples);
     if (file) setStatus('live-status', `Saved ${file}`);
   } catch (err) {
     setStatus('live-status', cleanError(err), true);

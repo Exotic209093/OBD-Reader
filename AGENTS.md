@@ -55,6 +55,12 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
 - `src/live.js` `LiveSession` goes through `recorder()` (read-only allowlist); `plan` = what a guided check polls;
   `info.carKey` matches a scan's. `src/recordings.js` saves each session ("Drives", `<userData>/recordings/`,
   jsonl + summary json); `src/drive.js` trip summary, acceleration runs, alerts (`Watcher`)
+- `src/fullLog.js` full logging: plain live sessions on CAN cars (not checks, not K-line). Each round = fast PIDs +
+  fast engine values + one job in turn. `prepare()` finds what the car answers and times ways of asking
+  (STPX, frame counts, three at a time, one at a time), then keeps the quickest that returns everything.
+  `src/measures.js` = the engine values (service 22, Simos 18 by F191 hardware number); used only if its manifold
+  pressure agrees with PID 0B. PID 0B stops at 255 kPa (about 1.55 bar boost). Units: rail bar, map kPa, torque Nm,
+  knock degrees (below 0 = pulled). Slow values are held between readings, so a row can repeat them
 - `src/checks.js` guided checks: add one to `CHECKS` with `plan`, `steps` (`ready` returns true, a hint, or null
   for "value missing"), `judge`; add a scenario of the same id to `src/demoEngine.js` (demo and tests use it)
 - `src/carCheck.js` buying check + MOT outlook (`report.view.buying` / `.mot`); MOT rules cite the DVSA manual:
