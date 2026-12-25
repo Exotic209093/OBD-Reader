@@ -228,7 +228,8 @@ const EXTRA_COLUMNS = [
 // Never columns: already there under another name.
 const NOT_COLUMNS = new Set(['chargePressure', 'chargePressureTarget', 'fuelSystem']);
 
-function samplesToCsv(samples) {
+// route: [lat, lon] or null for each sample, when the drive has one.
+function samplesToCsv(samples, route = null) {
   // Not Math.max(...samples): a long drive has more samples than a call takes arguments.
   const cylinders = samples.reduce((n, s) => Math.max(n, (s.misfires || []).length), 0);
   const cyl = Array.from({ length: cylinders }, (_, i) => i + 1);
@@ -244,13 +245,14 @@ function samplesToCsv(samples) {
   const extra = [...EXTRA_COLUMNS.filter((k) => others.has(k)), ...[...others].filter((k) => !EXTRA_COLUMNS.includes(k)).sort()];
   const text = (v) => (v === undefined || v === null ? '' : `"${String(v).replace(/"/g, '""')}"`);
   const num = (v, dp = 2) => (typeof v === 'number' && Number.isFinite(v) ? String(Math.round(v * 10 ** dp) / 10 ** dp) : '');
-  const rows = [['time', ...CSV_COLUMNS, ...extra, ...(fuelSystem ? ['fuelSystem'] : []), ...o2, ...cyl.map((n) => `misfires_cyl${n}`)].join(',')];
-  for (const s of samples) {
+  const rows = [['time', ...CSV_COLUMNS, ...extra, ...(fuelSystem ? ['fuelSystem'] : []), ...o2, ...cyl.map((n) => `misfires_cyl${n}`), ...(route ? ['lat', 'lon'] : [])].join(',')];
+  for (const [i, s] of samples.entries()) {
+    const at = route ? (route[i] || [null, null]).map((v) => num(v, 6)) : [];
     const mf = cyl.map((n) => {
       const m = (s.misfires || []).find((x) => x.cylinder === n);
       return num(m && m.current);
     });
-    rows.push([new Date(s.t).toISOString(), ...CSV_COLUMNS.map((k) => num(s.values[k])), ...extra.map((k) => num(s.values[k], 3)), ...(fuelSystem ? [text(s.values.fuelSystem)] : []), ...o2.map((k) => num(s.values[k], 3)), ...mf].join(','));
+    rows.push([new Date(s.t).toISOString(), ...CSV_COLUMNS.map((k) => num(s.values[k])), ...extra.map((k) => num(s.values[k], 3)), ...(fuelSystem ? [text(s.values.fuelSystem)] : []), ...o2.map((k) => num(s.values[k], 3)), ...mf, ...at].join(','));
   }
   return `${rows.join('\r\n')}\r\n`;
 }

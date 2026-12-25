@@ -182,6 +182,7 @@ function renderDrive() {
     rec.result ? el('section', { class: 'panel' }, resultBlock(rec.result)) : null,
     el('section', { class: 'panel' }, summaryCards(rec)),
     pair.length === 2 ? el('div', { class: 'dash-pair' }, pair) : pair[0],
+    routePanel(rec),
     graphs,
   );
   renderGraphs(graphs);
@@ -306,6 +307,7 @@ function setCursor(i) {
       s.value.textContent = isNumber(v) ? s.fmt(v) : '–';
       drawStrip(s);
     }
+    drawRoute();
   });
 }
 

@@ -61,6 +61,11 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   `src/measures.js` = the engine values (service 22, Simos 18 by F191 hardware number); used only if its manifold
   pressure agrees with PID 0B. PID 0B stops at 255 kPa (about 1.55 bar boost). Units: rail bar, map kPa, torque Nm,
   knock degrees (below 0 = pulled). Slow values are held between readings, so a row can repeat them
+- Route of a drive: `src/gps.js` parses a phone's GPX file and lines it up with the car log by comparing the two
+  speeds (clock only when the car stood still); `recordings.js` keeps the matched part as `<id>.gps.json`;
+  `renderer/driveMap.js` draws it (`ROUTE_COLOURS` = what it can be coloured by). `src/mapTiles.js` is the only
+  code that uses the internet: OpenStreetMap tiles, after "Show streets", reset for every drive opened.
+  `scripts/demoGpx.js` makes a track for tests and the snapshot parts `map` and `streets` (the last one goes online)
 - `src/checks.js` guided checks: add one to `CHECKS` with `plan`, `steps` (`ready` returns true, a hint, or null
   for "value missing"), `judge`; add a scenario of the same id to `src/demoEngine.js` (demo and tests use it)
 - `src/carCheck.js` buying check + MOT outlook (`report.view.buying` / `.mot`); MOT rules cite the DVSA manual:

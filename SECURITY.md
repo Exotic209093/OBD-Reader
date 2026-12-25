@@ -32,8 +32,9 @@ Treat these as vulnerabilities:
 - **The renderer reaching Node or the serial port directly**, bypassing the preload bridge
   (`contextIsolation`, `sandbox`, the Content Security Policy in `renderer/index.html`).
 - **Path traversal or file writes outside** the history folder and the files the user picks.
-- **Leaking personal data.** Saved scans hold the car's VIN; it should never leave the
-  computer unless the user exports it.
+- **Leaking personal data.** Saved scans hold the car's VIN and a drive can hold its route; neither
+  should ever leave the computer unless the user exports it. The one exception is asking
+  OpenStreetMap for street map pictures after the user presses "Show streets" (`src/mapTiles.js`).
 
 ## Not in scope
 

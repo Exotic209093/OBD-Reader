@@ -4,10 +4,13 @@
 //               a crash or a flat laptop battery loses a second or two at most
 //   <id>.json   the summary the list shows, written at the end (and rebuilt
 //               from the samples if it is missing)
+// and, when the user adds a phone's GPS file:
+//   <id>.gps.json  the part of the track that belongs to the drive (gps.js)
 const fs = require('node:fs');
 const path = require('node:path');
 const { summarise } = require('./drive');
 const { samplesToCsv } = require('./live');
+const { parseGpx, trackFor, locate } = require('./gps');
 
 const FLUSH_MS = 2000;
 const MIN_SAMPLES = 10; // shorter drives are not worth keeping
@@ -130,15 +133,42 @@ class Recordings {
       record = this.writeSummary(meta, samples);
     }
     const step = Math.max(1, Math.ceil(samples.length / maxPoints));
-    return { ...record, samples: samples.filter((_, i) => i % step === 0 || i === samples.length - 1) };
+    const shown = samples.filter((_, i) => i % step === 0 || i === samples.length - 1);
+    const gps = this.gps(id);
+    return { ...record, samples: shown, gps: gps && { match: gps.match, route: locate(shown, gps.points) } };
   }
 
   csv(id) {
-    return samplesToCsv(this.read(id).samples);
+    const { samples } = this.read(id);
+    const gps = this.gps(id);
+    return samplesToCsv(samples, gps ? locate(samples, gps.points) : null);
+  }
+
+  // ---- the route ----
+
+  // The saved track, or null (none added, or the file is damaged).
+  gps(id) {
+    try {
+      const gps = JSON.parse(fs.readFileSync(this.file(id, 'gps.json'), 'utf8'));
+      return gps && gps.match && Array.isArray(gps.points) && gps.points.length ? gps : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // text: the GPX file. Throws with a message for the user if it doesn't fit.
+  addGps(id, text) {
+    const { samples } = this.read(id);
+    if (!samples.length) throw new Error('This recording has no readings to match the route to.');
+    fs.writeFileSync(this.file(id, 'gps.json'), JSON.stringify(trackFor(samples, parseGpx(text))));
+  }
+
+  removeGps(id) {
+    fs.rmSync(this.file(id, 'gps.json'), { force: true });
   }
 
   remove(id) {
-    for (const ext of ['jsonl', 'json']) fs.rmSync(this.file(id, ext), { force: true });
+    for (const ext of ['jsonl', 'json', 'gps.json']) fs.rmSync(this.file(id, ext), { force: true });
   }
 }
 

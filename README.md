@@ -71,7 +71,9 @@ the engine light and code counts, and holds **Scan car**. The sidebar has:
   (read-only; from public logging lists, not yet confirmed on a car).
 - **Drives** – every live session is recorded by itself: trip summary (distance, speeds, idling, rough
   fuel economy), alerts (overheating, not charging, misfires, mixture), acceleration times, and a replay
-  you can move through. **Save CSV** exports every reading. Saved in `%APPDATA%/obd-reader/recordings`.
+  you can move through. Add a GPX file from your phone's GPS app to see the route, coloured by speed, boost,
+  timing pulled and more; pick any point to read the engine there. **Show streets** loads the map behind it from
+  OpenStreetMap (off until you press it). **Save CSV** exports every reading. Saved in `%APPDATA%/obd-reader/recordings`.
 - **Fault codes** – verdict, plain-English advice per fault (what it means, what to check, rough
   UK cost; over 400 codes known, unknown ones named by system), "since last scan", engine codes
   (stored, pending, permanent), freeze frame, other modules. **Mark as repaired** on a misfire tells

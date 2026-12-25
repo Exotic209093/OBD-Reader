@@ -6,12 +6,15 @@
 //           buying*.png, history.png, timeline.png, print.png and report.pdf
 //   live    live*.png, dash-live.png, drives*.png
 //   checks, more-checks  checks*.png
+//   map     route*.png (a drive with a made-up GPS track)
+//   streets route-streets.png: only when named, because it loads the street map from the internet
 //   coding  features*.png, dev-panel*.png
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { app, dialog } = require('electron');
+const { demoGpx } = require('./demoGpx');
 
 // Software rendering: capturePage can fail with UnknownVizError when the GPU process is unavailable.
 app.disableHardwareAcceleration();
@@ -19,7 +22,7 @@ app.disableHardwareAcceleration();
 // There is nobody to click the native confirms (clear codes, write to car): answer yes (button 1).
 dialog.showMessageBox = async () => ({ response: 1 });
 
-const PARTS = ['scan', 'live', 'checks', 'more-checks', 'coding'];
+const PARTS = ['scan', 'live', 'checks', 'more-checks', 'map', 'coding'];
 const args = process.argv.slice(process.argv.findIndex((a) => /snapshot\.js$/.test(a)) + 1).filter((a) => !a.startsWith('--'));
 const outDir = path.resolve(args[0]);
 const chosen = args.slice(1).length ? args.slice(1) : PARTS;
@@ -105,7 +108,47 @@ app.on('browser-window-created', (_e, win) => {
     await shot(`checks-${name}.png`);
   };
 
+  // Records a demo drive, opens it and adds a made-up GPS track to it.
+  const driveWithRoute = async () => {
+    await pick('DEMO');
+    await view('live');
+    await click('#live-toggle');
+    await wait(38000); // the hard pull, then some of the cruise
+    await stopLive();
+    const dir = path.join(dataDir, 'recordings-demo');
+    const [file] = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')).sort().reverse();
+    const samples = fs.readFileSync(path.join(dir, file), 'utf8').trim().split('\n').slice(1).map((l) => JSON.parse(l));
+    const gpx = path.join(dataDir, 'demo.gpx');
+    fs.writeFileSync(gpx, demoGpx(samples, { ahead: 3000 }));
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [gpx] });
+    await view('drives');
+    await until("document.querySelector('#drive-list tbody tr button')");
+    await click('#drive-list tbody tr button');
+    await until("document.getElementById('drive-route')");
+    await shot('route-none.png');
+    await click('#drive-route button');
+    await until("document.getElementById('route-top')");
+  };
+
   const run = {
+    async map() {
+      await driveWithRoute();
+      await wait(300);
+      await shot('route-speed.png');
+      await js("(() => { const s = document.getElementById('route-colour'); s.value = 'boost'; s.dispatchEvent(new Event('change')); })()");
+      await click('#route-top');
+      await wait(300);
+      await shot('route-boost.png');
+      await sized('route-narrow.png', 780, 1500);
+    },
+
+    async streets() {
+      await driveWithRoute();
+      await click('#route-streets');
+      await wait(6000);
+      await shot('route-streets.png');
+    },
+
     async scan() {
       // The K-line car first, so the S1 report stays on screen for the rest.
       await scanCar('DEMO-KLINE');

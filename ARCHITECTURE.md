@@ -34,6 +34,7 @@ to the main process through a small preload bridge.
 | Coding | `src/coding.js`, `src/codingCatalog.js`, `src/codingFeatures.js`, `src/codingStore.js`, `src/isotp.js`, `src/seedkey.js` | Read module settings, plan and write changes (Features tab), backups and restore; PSA security access. |
 | Coding dev tools | `src/explore.js`, `src/exploreStore.js`, `src/codingCli.js` | Read-only: adapter check, first-car check, module identification, DID sweeps, snapshots and diffs that produce new catalogue entries. Hidden Dev tab (`--dev` / Ctrl+Shift+D) and `npm run coding`. |
 | Full logging | `src/fullLog.js`, `src/measures.js` | Plain live sessions on CAN cars: every live value the car offers, plus Simos 18 engine values (service 22). |
+| Route | `src/gps.js`, `src/mapTiles.js`, `renderer/driveMap.js` | A phone's GPX file matched to a drive, and the map it is drawn on. |
 | Drives | `src/recordings.js`, `src/drive.js` | Live sessions on disk, and what they say: trip summary, acceleration runs, alerts (`Watcher`). |
 | Guided checks | `src/checks.js` | Each check is a list of steps (what to do, when it counts, how long to hold it), a polling `plan` for `LiveSession` and a `judge` that turns the samples into a result. `CheckRun` steps through one. |
 | Buying and MOT | `src/carCheck.js` | Reads a finished scan for a used-car buyer, and for a UK MOT (rules from the DVSA manual). |
@@ -100,7 +101,10 @@ Checks time their steps by the samples' own clock, so the demo and the tests run
 - `cars.json`: names the user gave cars (by car key).
 
 `%APPDATA%/obd-reader/recordings/`: per live session, `<start time>.jsonl` (a header line, then one line
-per sample) and `<start time>.json` (the summary, rebuilt from the samples if missing).
+per sample), `<start time>.json` (the summary, rebuilt from the samples if missing) and, if the user added a
+route, `<start time>.gps.json` (positions, only for the time of the drive).
+
+`%APPDATA%/obd-reader/map-tiles/`: street map pictures the user asked for, kept for 30 days.
 
 `%APPDATA%/obd-reader/settings.json`: the units setting.
 
