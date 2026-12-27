@@ -21,7 +21,7 @@ Treat these as vulnerabilities:
   (OBD 04, UDS/KWP 14), session changes (10), security access (27), writes (2E), routines (31)
   or resets (11). The `READ_SIDS` allowlist in `src/scan.js` and `CLEAR_SIDS` in `src/clear.js`
   enforce this.
-- **Clearing codes without the user confirming** in the native dialog (`clear:run` in `src/main.js`).
+- **Clearing codes without the user confirming** in the native dialog (`clear:run` in `src/ipc/scan.js`).
 - **Coding that goes beyond its allowlist** (`codingAllowed` in `src/coding.js`): any write without
   the native confirm (`coding:write`/`coding:restore`), without a backup saved first, to a module
   that isn't codeable (engine, gearbox, ABS, airbags, power steering never are), to a DID outside

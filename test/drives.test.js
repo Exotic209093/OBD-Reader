@@ -30,7 +30,7 @@ const adapters = {
   boxster: (engine, clock) => ReplayElm.boxster(() => {}, 0, { live: true, engine, clock }),
 };
 
-// Runs a guided check through a real LiveSession, the way main.js does.
+// Runs a guided check through a real LiveSession, the way src/ipc/live.js does.
 async function runCheck(id, { car = 's1', engine = SCENARIOS[id], units: u = 'km', maxSamples = 20000, onState = () => {} } = {}) {
   const clock = steppingClock();
   const elm = adapters[car](engine, clock);

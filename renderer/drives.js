@@ -1,5 +1,5 @@
 // Drives: recorded live sessions and guided check results. Loaded after
-// renderer.js and shares its helpers ($, el, fill, setStatus, units...).
+// shared.js and shares its helpers ($, el, fill, setStatus, units...).
 
 const WHEN_SHORT = { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' };
 const duration = (s) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min` : s >= 60 ? `${Math.floor(s / 60)} min ${Math.round(s % 60)} s` : `${Math.round(s)} s`);

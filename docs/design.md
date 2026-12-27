@@ -59,8 +59,8 @@ how urgent, what to do next, and what it might cost. Everything else
 - **Buying check:** verdict, then findings worst first, each with a word (Red flag, Ask, Not read,
   Good), the seller questions, and the MOT outlook in the same form.
 
-New views live in their own files (`renderer/drives.js`, `checks.js`, `buying.js`) and hook in through
-`onView`, `onReport` and `onUnits` in `renderer.js`.
+Each view lives in its own file in `renderer/` and hooks in through `onView`, `onReport` and `onUnits`
+in `shared.js`.
 
 ## Graphs
 
@@ -104,7 +104,7 @@ like a real dashboard:
 | `--violet` | `#A77BF3` | Third graph series only |
 | `*-ink`, `*-wash` | lighter text / dark tint | State colours as text and as backgrounds |
 
-Graph series use `SERIES` in `renderer.js` (cyan, green, violet, amber, pink,
+Graph series use `SERIES` in `renderer/history.js` (cyan, green, violet, amber, pink,
 grey), in that order. The screen is dark only; the PDF export (`body.printing`)
 switches every token to a light theme and shows the report views, not the
 dashboard.

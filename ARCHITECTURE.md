@@ -5,10 +5,10 @@ serial port and does all car communication; the renderer is a sandboxed page tha
 to the main process through a small preload bridge.
 
 ```
- renderer/ (sandboxed page)                 src/main.js (Electron main)
+ renderer/ (sandboxed page)                 src/main.js + src/ipc/
  ┌────────────────────────────┐   IPC     ┌──────────────────────────────────────────┐
- │ renderer.js  dashboard,    │ ────────► │ scan:run  clear:run  live:*  history:*   │
- │ views, dials, charts       │ ◄──────── │ repair:mark report:* car:name codes:lookup│
+ │ one script per view:       │ ────────► │ scan:run  clear:run  live:*  history:*   │
+ │ dash, report, live, ...    │ ◄──────── │ repair:mark report:* car:name codes:lookup│
  └────────────────────────────┘ preload.js└───────┬──────────────┬─────────────┬─────┘
                                                   │              │             │
                                   scan.js / clear.js / live.js   │      history.js
@@ -40,7 +40,9 @@ to the main process through a small preload bridge.
 | Buying and MOT | `src/carCheck.js` | Reads a finished scan for a used-car buyer, and for a UK MOT (rules from the DVSA manual). |
 | Units and settings | `src/units.js`, `src/settings.js` | Everything is stored in km and km/h; text is converted when shown. |
 | Interpretation | `src/advice.js`, `src/history.js`, `src/reportText.js` | Verdict and advice, scan history and comparison, per-car memory (found modules, repairs), text export. |
-| App shell | `src/main.js`, `src/preload.js`, `renderer/` | Window, IPC handlers, native confirm dialogs, UI. |
+| App shell | `src/main.js`, `src/preload.js` | Window, stores and start-up; the bridge to the page. |
+| Handlers | `src/ipc/` | What the page can ask for, one file per area: argument checks, native confirm dialogs, one job at a time. Electron is passed in, so the tests run them without it. |
+| Page | `renderer/` | One plain script per view, sharing one scope. `shared.js` loads first, `app.js` last. |
 
 ## A scan, step by step
 
@@ -79,7 +81,7 @@ Checks time their steps by the samples' own clock, so the demo and the tests run
 - **Live data and checks are read-only too:** `LiveSession` sends everything through `recorder()`, so the
   same allowlist applies. `test/drives.test.js` checks every service each guided check sends.
 - **Clearing is separate.** `clearFaults()` uses its own `CLEAR_SIDS` allowlist (adds 04 and 14), only runs
-  after the native dialog in `main.js`, checks the targets it gets from the renderer, and is always
+  after the native dialog in `src/ipc/scan.js`, checks the targets it gets from the renderer, and is always
   followed by a rescan.
 - **Scans and clearing never** change session (10), request security access (27), write (2E),
   run routines (31) or reset (11).
@@ -109,6 +111,19 @@ route, `<start time>.gps.json` (positions, only for the time of the drive).
 `%APPDATA%/obd-reader/settings.json`: the units setting.
 
 Demo mode uses `history-demo/` and `recordings-demo/` so it never mixes with real cars.
+
+## Adding a feature
+
+1. **Logic** in its own `src/<name>.js`, with no Electron in it. If it asks the car something, send it through
+   `recorder()` and make sure it works on K-line as well as CAN. Test it with `ReplayElm`, including `ReplayElm.boxster()`.
+2. **Handler** in `src/ipc/`: the area's file, or a new one with `register(handle, ctx)` listed in `src/ipc/index.js`.
+   Check every argument. Anything that uses the cable calls `claim()` first and `release()` in a `finally`.
+   A new store is made in `src/main.js` and passed to `createContext`.
+3. **Bridge**: one line in `src/preload.js`. `test/ipc.test.js` fails if the two ends don't match.
+4. **View**: a tab and `<section id="view-<name>">` in `renderer/index.html`, and `renderer/<name>.js` loaded before
+   `app.js`. Hook in with `onView.<name>` (it opened), `onReport` (a report is shown) and `onUnits` (mph or km/h
+   changed), and add its status line to `STATUS_ID` in `app.js`. `test/page.test.js` checks ids, views and names.
+5. **Screenshot**: add it to a part in `scripts/snapshot.js`, then `npm run screens -- <dir>`.
 
 ## Adding a make
 
