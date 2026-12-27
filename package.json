@@ -30,6 +30,8 @@
     "start": "node scripts/launch.js",
     "demo": "node scripts/launch.js --demo",
     "test": "node --test \"test/*.test.js\"",
+    "lint": "eslint .",
+    "screens": "node scripts/screens.js",
     "scan": "node src/cli.js",
     "coding": "node src/codingCli.js",
     "dist": "electron-builder --win"
@@ -38,8 +40,11 @@
     "serialport": "^13.0.0"
   },
   "devDependencies": {
-    "electron": "^45.0.0",
-    "electron-builder": "^26.18.0"
+    "@eslint/js": "^10.0.1",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.1"
   },
   "build": {
     "appId": "com.exotic209093.obdreader",

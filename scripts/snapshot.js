@@ -1,4 +1,4 @@
-// Dev helper: electron scripts/snapshot.js <outDir> [part ...]
+// Dev helper: electron scripts/snapshot.js <outDir> [part ...]  (npm run screens runs every part at once)
 // Runs the app in demo mode and saves screenshots of every view, to look at after a UI change.
 // Parts (all of them, one after the other, when none is named). Each run has its own temporary
 // app data, so parts can run at the same time in separate processes:
@@ -47,11 +47,14 @@ app.on('quit', () => {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 app.on('browser-window-created', (_e, win) => {
-  // Report renderer errors (a missing helper, a bad id) instead of failing silently.
+  // Report renderer errors (a missing helper, a bad id) and fail the run.
   win.webContents.on('console-message', (e, ...old) => {
     const level = e.level ?? old[0];
     const message = e.message ?? old[1];
-    if (level === 'error' || level === 3) console.error(`renderer error: ${message}`);
+    if (level === 'error' || level === 3) {
+      console.error(`renderer error: ${message}`);
+      process.exitCode = 1;
+    }
   });
 
   const js = (code) => win.webContents.executeJavaScript(code);

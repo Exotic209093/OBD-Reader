@@ -140,7 +140,7 @@ class CodingStore {
 
   // Logged changes of one car, newest first.
   changes(vin) {
-    let raw = '';
+    let raw;
     try {
       raw = fs.readFileSync(path.join(this.dir, checkVin(vin), LOG), 'utf8');
     } catch (err) {

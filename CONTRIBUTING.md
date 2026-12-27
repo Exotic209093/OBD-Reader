@@ -5,7 +5,8 @@ Thanks for helping. Start with [ARCHITECTURE.md](ARCHITECTURE.md) for how the ap
 ## How changes get in
 
 1. Fork the repo and make a branch.
-2. `npm install`, make the change, run `npm test`.
+2. `npm install`, make the change, run `npm test` and `npm run lint`.
+   For a change to the page, also `npm run screens -- <dir>` and look at the pictures.
 3. Open a pull request using the template.
 
 `main` is protected: every pull request needs the tests to pass on Ubuntu and Windows and an

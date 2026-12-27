@@ -20,6 +20,8 @@ scans and coding need 11-bit 500k CAN (`report.coverage`: `full` or `engine`).
   `DEMO-KLINE` = Boxster K-line)
 - `npm test` – node:test suite; S1 fixtures are real replies, GM/Ford/KWP/search/clear ones are synthetic;
   `test/protocols.test.js` covers K-line, KWP, J1850-style and 29-bit CAN (Boxster replies shaped on a real read)
+- `npm run lint` – ESLint: misspelt names, leftovers, accidental globals (no style rules)
+- `npm run screens -- <dir> [part ...]` – every snapshot part at once (about 45 s); fails if the page logs an error
 - `npm run scan -- COM7 [--json] [--search]` – CLI scan (`--search` = probe every address)
 - `electron scripts/snapshot.js <dir> [scan|live|checks|more-checks|coding]` – demo screenshots + PDF for visual
   checks; own temporary app data per run, so run the parts at the same time (under a minute in total)
@@ -41,13 +43,14 @@ T3 Code sets `ELECTRON_RUN_AS_NODE=1`; `npm start`/`npm run demo` go through
 
 ## Map
 
-Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/workflows/test.yml` (npm test on Ubuntu + Windows).
+Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/workflows/test.yml` (lint + npm test on
+Ubuntu + Windows, and the real app opened in demo mode on Windows). Adding a feature: the recipe at the end of `ARCHITECTURE.md`.
 
 - `src/elm.js` serial transport; `src/decode.js` pure parsers (framing per protocol via `framingFor`:
   can11/can29/iso/kwp; ISO-TP, DTCs, PIDs and bitmaps, mode 09, VAG extended data). Every decoder
   takes a trailing `framing` argument (default can11)
 - `src/engineData.js` labels/groups for engine data (`dataRows`) and the merged OBD code list
-  (`obdCodes`); `main.js` `withCarName` attaches them as `report.view` for the renderer
+  (`obdCodes`); `src/ipc/context.js` `withCarName` attaches them as `report.view` for the renderer
 - `src/makes.js` per-make profiles + `MAKES` table (VIN WMI -> profile, tool); add new brands here.
   Only `vag` is `verified`; gm/ford/hyundaiKia addresses are from public docs, not yet tried on a car
 - `src/scan.js` scan sequence, UDS/KWP/GMLAN fault readers, module search (0x600-0x7F7 after an
@@ -70,7 +73,7 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   for "value missing"), `judge`; add a scenario of the same id to `src/demoEngine.js` (demo and tests use it)
 - `src/carCheck.js` buying check + MOT outlook (`report.view.buying` / `.mot`); MOT rules cite the DVSA manual:
   the test looks at warning lamps and the exhaust, not at fault codes or readiness
-- Units: store km and km/h, convert only when showing (`src/units.js`; `speedText`/`distText` in `renderer.js`)
+- Units: store km and km/h, convert only when showing (`src/units.js`; `speedText`/`distText` in `renderer/shared.js`)
 - `src/clear.js` code clearing (mode 04, UDS/KWP 14, GMLAN 04) with its own `CLEAR_SIDS` allowlist
 - `src/codes.js` code knowledge base (advice text, rough UK costs); `src/advice.js` verdict logic
 - `src/history.js` saved scans (`%APPDATA%/obd-reader/history`) + comparison; `carMemory(vin)` (modules
@@ -80,8 +83,13 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   (`ReplayElm.fromTranscript(report.transcript)` replays any saved scan; scans save their raw transcript
   with per-request ms as a 4th column, plus `report.timings` per step)
 - `recorder().ensure()` skips AT settings already in effect; `target()` uses it, so per-module setup is cheap
-- `src/main.js` Electron main + IPC; `src/preload.js` bridge; `renderer/` UI (dark dashboard with
-  sidebar views; newer views in `drives.js`, `checks.js`, `buying.js`, which share `renderer.js`'s helpers; design rules in `docs/design.md`, tokens at the top of `renderer/styles.css`)
+- `src/main.js` window, stores and start-up only; `src/ipc/` what the page can ask for, one file per area with
+  `register(handle, ctx)` (`context.js`: stores, the one-job lock `claim`/`release`, `adapterFor`; Electron is passed in,
+  so `test/ipc.test.js` runs the real handlers without it); `src/preload.js` bridge
+- `renderer/` UI: plain scripts sharing one global scope, one per view (`dash`, `report` = Faults/Tests/Info/Console,
+  `history`, `live`, `features`, `dev`, `drives` + `driveMap`, `checks`, `buying`), `cluster.js` lamps and status strip,
+  `shared.js` first (helpers, hooks), `app.js` last (start-up). Top-level names must be unique (`test/page.test.js`).
+  Design rules in `docs/design.md`, tokens at the top of `renderer/styles.css`
 - Car identity: `report.carKey` (VIN, or `car-<hash>` fingerprint without one); `history.js` groups,
   compares, names (`cars.json`) and stores repairs by it; `lastProtocol()` is the connect hint
 - Coding (design + safety rules: `docs/coding.md`; per-car findings + sources: `docs/coding-research.md`):
@@ -99,9 +107,9 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
 
 - Scanning must stay read-only: `scan()` never sends 04/14; `READ_SIDS` enforces it and
   `test/scan.test.js` asserts it. Clearing only via `clearFaults()`, triggered from the UI after the
-  native confirm in `main.js` (`clear:run`), and always followed by a rescan.
+  native confirm in `src/ipc/scan.js` (`clear:run`), and always followed by a rescan.
 - Scans and clearing never use session (10), security (27), writes (2E), routines (31) or resets (11).
-- Coding is the only path that writes settings, via `writeCoding()` after the native confirm in `main.js`:
+- Coding is the only path that writes settings, via `writeCoding()` after the native confirm in `src/ipc/coding.js`:
   only `10 01`/`10 03`, `3E 00` and `2E` on catalogue DIDs of codeable modules; backup saved first,
   battery >= 12.4 V, read back after. Never 11, 28, 31, 34-37 or 85 (no flashing, ever). Engine,
   gearbox, ABS, airbags and power steering are never codeable (enforced in `codingCatalog.js`).
@@ -111,5 +119,5 @@ Full picture: `ARCHITECTURE.md`. Security policy: `SECURITY.md`. CI: `.github/wo
   New features stay `verified: false` until written and read back on a real car.
 - VAG timestamp in 19 06 extended data is bit-packed from byte 9 bit 0 (see `parseVagExtData`).
 - UI changes follow `docs/design.md` (layout from the owner's sketch, tokens, words). Keep the
-  Features (coding) markup and code separate from the scan UI. Check with the snapshot script.
+  Features (coding) markup and code separate from the scan UI. Check with `npm run screens`.
 - New features should cover every protocol, not just CAN: test against `ReplayElm.boxster()` too.

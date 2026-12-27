@@ -1,5 +1,5 @@
 // Buying check and MOT outlook: two readings of the shown scan, worked out in
-// src/carCheck.js (report.view.buying and .mot). Loaded after renderer.js.
+// src/carCheck.js (report.view.buying and .mot). Loaded after shared.js.
 
 const BUYING_WORDS = { bad: 'Red flag', ask: 'Ask', unknown: 'Not read', ok: 'Good' };
 const MOT_WORDS = { bad: 'Fail', ask: 'Check', unknown: 'Not read', ok: 'Good' };

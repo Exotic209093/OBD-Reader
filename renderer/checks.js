@@ -1,6 +1,6 @@
 // Guided checks: pick a test, follow the steps, read the result. The logic is
 // in src/checks.js; this only shows the state the main process sends. Loaded
-// after renderer.js and drives.js (resultBlock).
+// after shared.js and drives.js (resultBlock).
 
 const checksUi = { list: [], running: null, last: null };
 

@@ -6,7 +6,6 @@
 // wording (sensor circuits, O2 sensors, coils, wheel sensors...) come from the
 // small factories below. codeFamily() describes any well-formed code, known or not.
 
-const MOT = 'An engine warning light that stays on is an MOT failure.';
 const PLUG = 'Check the plug is fully clipped on and the pins are clean, dry and not corroded.';
 const WIRES = 'Follow the wiring back from the part and look for chafing, heat damage or chewed wires.';
 const ONE_OFF = 'If it was a one-off (for example after a flat battery or jump start), clear the code and scan again after a few drives.';

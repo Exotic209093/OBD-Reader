@@ -48,7 +48,7 @@ actually bricks modules. Every write is backed up first and can be restored.
 | `src/codingStore.js` | core | Backups + change log on disk (`<userData>/coding/<VIN>/...`, demo: `coding-demo`). |
 | `src/replay.js` | core | Stateful simulated coding for the demo S1 (22 / 10 / 2E / STPX), so `npm run demo` works end to end. |
 | `test/coding.test.js` | core | Tests for all of the above. |
-| `src/main.js`, `src/preload.js`, `renderer/*` | ui | IPC + Features tab. |
+| `src/ipc/coding.js`, `src/preload.js`, `renderer/features.js` | ui | IPC + Features tab. |
 | `scripts/snapshot.js` | ui | Add a Features tab screenshot. |
 | `docs/coding-research.md` | research | What each car can do, addresses, DIDs, sources. |
 

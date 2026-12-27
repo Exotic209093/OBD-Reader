@@ -93,7 +93,7 @@ function lapSpeed(s) {
 }
 
 // What a Simos 18 engine computer adds (measures.js).
-const simos = (t, { rpm, load, pull, slowing, map }) => ({
+const simos = (t, { load, pull, slowing, map }) => ({
   hardware: '06K907425B ',
   map,
   mapTarget: pull ? 200 : map,
